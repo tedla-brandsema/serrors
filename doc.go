@@ -58,8 +58,9 @@
 //
 // The keys the package emits itself, "op", "cause" and "via", are reserved. A
 // caller attribute using one of them is re-keyed rather than dropped; see
-// [StructuredError.LogValue]. [Attrs] returns the same layers as data, for
-// callers that need them somewhere other than a log record.
+// [StructuredError.LogValue]. [Attrs] returns that same record flattened into
+// a slice, keys joined along the path by ".", for callers that need it
+// somewhere other than a log record.
 //
 // StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
 // [errors.Unwrap] work as expected, including through [errors.Join].

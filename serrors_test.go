@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -456,14 +455,18 @@ func TestAttrs(t *testing.T) {
 	want := []slog.Attr{
 		slog.String("component", "user-service"),
 		slog.String("op", "getUserProfile"),
-		slog.Int("user_id", 42),
-		slog.String("op2", "readUserFromDB"),
+		slog.Int("cause.user_id", 42),
+		slog.String("cause.op", "readUserFromDB"),
+		slog.String("cause.cause", "sql: no rows in result set"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
 	}
 }
 
+// The per-level policy still applies, so the inner "op" is still re-keyed. The
+// cross-layer part is gone: both layers carry "attempt" and both survive,
+// because the path tells them apart.
 func TestAttrsCollisions(t *testing.T) {
 	inner := Wrap("readUserFromDB", sql.ErrNoRows,
 		slog.String("op", "caller-supplied"),
@@ -473,10 +476,12 @@ func TestAttrsCollisions(t *testing.T) {
 
 	got := Attrs(outer)
 	want := []slog.Attr{
-		slog.Int("attempt", 3), // caller versus caller: last one wins
+		slog.Int("attempt", 1),
 		slog.String("op", "getUserProfile"),
-		slog.String("field_op", "caller-supplied"),
-		slog.String("op2", "readUserFromDB"),
+		slog.String("cause.field_op", "caller-supplied"),
+		slog.Int("cause.attempt", 3),
+		slog.String("cause.op", "readUserFromDB"),
+		slog.String("cause.cause", "sql: no rows in result set"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
@@ -494,16 +499,45 @@ func TestAttrsJoined(t *testing.T) {
 	want := []slog.Attr{
 		slog.String("component", "user-service"),
 		slog.String("op", "getUserProfile"),
-		slog.Int("user_id", 42),
-		slog.String("op2", "readUserFromDB"),
-		slog.String("field", "email"),
-		slog.String("op3", "validate"),
+		slog.Int("cause.0.user_id", 42),
+		slog.String("cause.0.op", "readUserFromDB"),
+		slog.String("cause.0.cause", "sql: no rows in result set"),
+		slog.String("cause.1.field", "email"),
+		slog.String("cause.1.op", "validate"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
 	}
 }
 
+// The case the old traversal got wrong. Both siblings key a field "field", and
+// each value stays attached to the op it belongs to.
+func TestAttrsLateral(t *testing.T) {
+	got := Attrs(lateralError())
+	want := []slog.Attr{
+		slog.String("form", "signup"),
+		slog.String("op", "validateUser"),
+		slog.String("cause.0.field", "email"),
+		slog.String("cause.0.op", "checkEmail"),
+		slog.String("cause.0.cause", "not an address"),
+		slog.String("cause.1.field", "name"),
+		slog.String("cause.1.op", "checkName"),
+		slog.String("cause.1.cause", "empty"),
+	}
+	if !attrsEqual(got, want) {
+		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
+	}
+}
+
+func lateralError() *StructuredError {
+	return Wrap("validateUser", errors.Join(
+		Wrap("checkEmail", errors.New("not an address"), slog.String("field", "email")),
+		Wrap("checkName", errors.New("empty"), slog.String("field", "name")),
+	), slog.String("form", "signup"))
+}
+
+// A nil error renders as an empty group and a plain error as a string, and
+// neither is a group with anything in it, so neither yields attributes.
 func TestAttrsNil(t *testing.T) {
 	if got := Attrs(nil); len(got) != 0 {
 		t.Errorf("Attrs(nil): got %v, want empty", got)
@@ -609,8 +643,9 @@ func ExampleAttrs() {
 	// Output:
 	// component=user-service
 	// op=getUserProfile
-	// user_id=42
-	// op2=readUserFromDB
+	// cause.user_id=42
+	// cause.op=readUserFromDB
+	// cause.cause=sql: no rows in result set
 }
 
 // opaqueWrapper is an error that wraps without implementing anything serrors
@@ -646,6 +681,7 @@ func chainShapes() []struct {
 		{"ThroughErrorfThenJoin", top(fmt.Errorf("query layer: %w", errors.Join(leaf(), ErrConnect)))},
 		{"ThroughOpaqueType", top(&opaqueWrapper{msg: "repo", err: leaf()})},
 		{"StructuredNotAtTop", fmt.Errorf("boundary: %w", top(leaf()))},
+		{"Lateral", lateralError()},
 	}
 }
 
@@ -668,76 +704,81 @@ func TestChainShapesRecord(t *testing.T) {
 	}
 }
 
-// recordLayers reduces a record to the multiset of key=value pairs describing
-// the layers it found: every field, op and via, at every depth.
+// flattenRecord walks a JSON object in source order and returns one
+// "path=value" entry per leaf, joining keys with ".". It is the same rule Attrs
+// applies to the log value, applied instead to the bytes that were written.
 //
-// Terminal messages are left out, because they are what an error at the bottom
-// of a branch says rather than context a layer added, and Attrs reports nothing
-// for an error that is not a StructuredError. Those are the string under
-// "cause", and the string under the index of a joined branch that held no
-// structure. A nested object under either key is a layer and is recursed into.
-func recordLayers(t *testing.T, v any) []string {
+// It decodes with tokens rather than into a map, because a map loses the order
+// the handler emitted, and order is part of what is being asserted.
+func flattenRecord(t *testing.T, obj []byte, path string) []string {
 	t.Helper()
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return nil
+	dec := json.NewDecoder(bytes.NewReader(obj))
+	dec.UseNumber()
+	if _, err := dec.Token(); err != nil { // opening brace
+		t.Fatalf("token: %v", err)
 	}
+
 	var out []string
-	for k, vv := range obj {
-		if _, nested := vv.(map[string]any); nested {
-			out = append(out, recordLayers(t, vv)...)
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("token: %v", err)
+		}
+		key := tok.(string)
+		if path != "" {
+			key = path + "." + key
+		}
+
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if bytes.HasPrefix(v, []byte("{")) {
+			out = append(out, flattenRecord(t, v, key)...)
 			continue
 		}
-		if k == Cause.String() || isIndexKey(k) {
-			continue
+
+		var scalar any
+		if err := json.Unmarshal(v, &scalar); err != nil {
+			t.Fatalf("unmarshal %s: %v", v, err)
 		}
-		out = append(out, fmt.Sprintf("%s=%v", k, vv))
+		out = append(out, fmt.Sprintf("%s=%v", key, scalar))
 	}
-	sort.Strings(out)
 	return out
 }
 
-// isIndexKey reports whether k is a joined error's positional key.
-func isIndexKey(k string) bool {
-	if k == "" {
-		return false
-	}
-	return strings.TrimLeft(k, "0123456789") == ""
-}
-
-// attrLayers reduces Attrs output the same way, undoing the suffix that keeps
-// one layer's reserved key from colliding with the next layer's.
-func attrLayers(t *testing.T, attrs []slog.Attr) []string {
-	t.Helper()
+// attrPaths renders Attrs the same way, so the two are directly comparable.
+func attrPaths(attrs []slog.Attr) []string {
 	out := make([]string, 0, len(attrs))
 	for _, a := range attrs {
-		key := strings.TrimRight(a.Key, "0123456789")
-		if !reservedKeys[key] {
-			key = a.Key
-		}
-		out = append(out, fmt.Sprintf("%s=%v", key, a.Value))
+		out = append(out, fmt.Sprintf("%s=%v", a.Key, a.Value))
 	}
-	sort.Strings(out)
 	return out
 }
 
-// TestChainShapesAgree is the acceptance criterion: whatever the shape of the
-// chain, the record and Attrs must report the same layers. It is what stops the
-// two accessors drifting apart again.
+// TestChainShapesAgree is the acceptance criterion. Attrs is defined as the
+// record's error group flattened, so the assertion is total: flatten the bytes
+// that were actually written and require equality, in order, with nothing
+// excluded and nothing normalised. A failure here means the code is wrong.
 func TestChainShapesAgree(t *testing.T) {
 	for _, shape := range chainShapes() {
 		t.Run(shape.name, func(t *testing.T) {
-			rec := logMap(t, "boom", logTarget(shape.err))
-			fromRecord := recordLayers(t, rec["error"])
-			fromAttrs := attrLayers(t, Attrs(shape.err))
+			raw := logJSON(t, "boom", logTarget(shape.err))
+			group, ok := rawField(t, raw, "error")
+			if !ok {
+				t.Fatalf("no error value in record %s", raw)
+			}
+
+			fromRecord := flattenRecord(t, group, "")
+			fromAttrs := attrPaths(Attrs(shape.err))
 
 			if !reflect.DeepEqual(fromRecord, fromAttrs) {
 				t.Errorf("record and Attrs disagree\n record: %v\n  Attrs: %v", fromRecord, fromAttrs)
 			}
 			if len(fromRecord) == 0 {
-				t.Error("no layers found at all; the comparison proves nothing")
+				t.Error("no attributes found at all; the comparison proves nothing")
 			}
-			t.Logf("layers: %v", fromRecord)
+			t.Logf("flattened: %v", fromRecord)
 		})
 	}
 }
@@ -751,9 +792,10 @@ func TestAttrsThroughErrorf(t *testing.T) {
 	want := []slog.Attr{
 		slog.String("component", "user-service"),
 		slog.String("op", "getUserProfile"),
-		slog.String("via", "query layer"),
-		slog.Int("user_id", 42),
-		slog.String("op2", "readUserFromDB"),
+		slog.String("cause.via", "query layer"),
+		slog.Int("cause.user_id", 42),
+		slog.String("cause.op", "readUserFromDB"),
+		slog.String("cause.cause", "sql: no rows in result set"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
@@ -816,9 +858,11 @@ func TestViaContribution(t *testing.T) {
 				if hasKey(rec, Via.String()) {
 					t.Errorf("a via key is present, want none: %v", rec)
 				}
-				if attrs := Attrs(outer); attrLayers(t, attrs) == nil {
+				attrs := Attrs(outer)
+				if len(attrs) == 0 {
 					t.Error("Attrs returned nothing")
-				} else if hasViaAttr(attrs) {
+				}
+				if hasViaAttr(attrs) {
 					t.Errorf("Attrs carries a via, want none: %v", attrs)
 				}
 				return
@@ -832,9 +876,10 @@ func TestViaContribution(t *testing.T) {
 	}
 }
 
+// hasViaAttr reports whether any attribute is a via, at any depth of the path.
 func hasViaAttr(attrs []slog.Attr) bool {
 	for _, a := range attrs {
-		if strings.TrimRight(a.Key, "0123456789") == Via.String() {
+		if a.Key == Via.String() || strings.HasSuffix(a.Key, "."+Via.String()) {
 			return true
 		}
 	}
@@ -859,8 +904,13 @@ func TestNoViaWithoutStructureBelow(t *testing.T) {
 	if !reflect.DeepEqual(errObj, want) {
 		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
 	}
-	if got := Attrs(outer); len(got) != 1 || got[0].Key != "op" {
-		t.Errorf("Attrs(): got %v, want just the op", got)
+	gotAttrs := Attrs(outer)
+	wantAttrs := []slog.Attr{
+		slog.String("op", "getUserProfile"),
+		slog.String("cause", "query layer: sql: no rows in result set"),
+	}
+	if !attrsEqual(gotAttrs, wantAttrs) {
+		t.Errorf("Attrs():\n got %v\nwant %v", gotAttrs, wantAttrs)
 	}
 }
 

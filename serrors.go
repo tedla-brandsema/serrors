@@ -254,89 +254,57 @@ func Value(err error) slog.Value {
 	return causeValue(err, maxChainDepth)
 }
 
-// Attrs returns the structured context accumulated along an error chain.
+// Attrs returns the error group of the log record, flattened.
 //
-// Layers are visited outermost first and depth first, the order errors.Is and
-// errors.As use, including through errors joined by errors.Join. Each
-// *StructuredError contributes its fields, in the order they were given,
-// followed by its op. A wrapper that is opaque to the package, such as one made
-// by [fmt.Errorf] with %w, contributes the text it adds under "via", on the
-// same terms as [StructuredError.LogValue]: stacked wrappers are joined into
-// one value, and wrappers with no structured layer below them contribute
-// nothing, because there are no layers left for them to introduce.
+// It is the record, not an approximation of it: the value [Value] would log is
+// walked, and every leaf becomes one attribute whose key is the path to it,
+// joined with ".". So an error two layers deep yields cause.op and
+// cause.user_id, and the branches of a joined error are distinguished by their
+// index, as in cause.0.op and cause.1.op. Values are resolved on the way, so a
+// caller field holding a [slog.LogValuer] flattens the way the record renders
+// it. Order follows the record: within a layer, the caller's fields as they
+// were given, then the op, then the cause.
 //
-// The collision policy of LogValue applies across the whole slice, so no key
-// appears twice: a caller attribute whose key is reserved is re-keyed with a
-// "field_" prefix, two caller attributes with the same key collapse to the last
-// value, and the op of each layer after the first is suffixed "op2", "op3" and
-// so on.
+// This is the same flattening slog's own TextHandler applies to nested groups,
+// and it is what makes a lateral branch representable at all: without a path,
+// two joined siblings carrying the same field key are indistinguishable.
 //
-// The traversal is bounded, so a cyclic chain returns what was gathered before
-// the limit rather than growing the slice forever.
+// The per-level collision policy of [StructuredError.LogValue] still applies
+// within each layer. Across layers nothing is renamed, because the path
+// already separates them.
+//
+// A key a caller chose that itself contains a "." will read as though it were
+// a path. Nothing here prevents that; keys are the caller's to choose.
+//
+// The traversal is the record's, so it inherits the record's bound rather than
+// applying one of its own, and a cyclic chain returns what the record carried
+// rather than growing the slice forever. It gives out one layer sooner than the
+// record on the deepest chains; see KNOWN.md.
 func Attrs(err error) []slog.Attr {
-	var raw []slog.Attr
+	v := Value(err)
+	if v.Kind() != slog.KindGroup {
+		return nil
+	}
 
-	var walk func(error, int)
-	walk = func(err error, depth int) {
-		var via []string
-
-		// flush emits the wrappers descended through since the last layer. It
-		// runs only when a layer is actually reached, so a trailing wrapper
-		// with nothing structured below it is dropped, matching the record.
-		flush := func() {
-			if len(via) > 0 {
-				raw = append(raw, slog.String(Via.String(), strings.Join(via, ": ")))
-				via = nil
-			}
+	var out []slog.Attr
+	var walk func(path string, v slog.Value)
+	walk = func(path string, v slog.Value) {
+		// Resolve before testing the kind: a caller's field may hold a
+		// LogValuer, and the record would have resolved it.
+		v = v.Resolve()
+		if v.Kind() != slog.KindGroup {
+			out = append(out, slog.Attr{Key: path, Value: v})
+			return
 		}
-
-		for err != nil && depth > 0 {
-			depth--
-			if se, ok := err.(*StructuredError); ok {
-				flush()
-				raw = append(raw, se.fields()...)
-				raw = append(raw, slog.String(Operation.String(), se.Op))
+		for _, a := range v.Group() {
+			key := a.Key
+			if path != "" {
+				key = path + "." + a.Key
 			}
-			if u, ok := err.(interface{ Unwrap() []error }); ok {
-				flush()
-				for _, c := range u.Unwrap() {
-					walk(c, depth)
-				}
-				return
-			}
-			child := errors.Unwrap(err)
-			if child == nil {
-				return
-			}
-			if _, ok := err.(*StructuredError); !ok {
-				if text := contribution(err, child); text != "" {
-					via = append(via, text)
-				}
-			}
-			err = child
+			walk(key, a.Value)
 		}
 	}
-	walk(err, maxChainDepth)
-
-	out := make([]slog.Attr, 0, len(raw))
-	at := make(map[string]int, len(raw))
-	for _, a := range raw {
-		if i, ok := at[a.Key]; ok {
-			if !reservedKeys[a.Key] {
-				out[i] = a // caller versus caller: last one wins
-				continue
-			}
-			base := a.Key
-			for n := 2; ; n++ { // one op per layer, so keep them all
-				a.Key = fmt.Sprintf("%s%d", base, n)
-				if _, taken := at[a.Key]; !taken {
-					break
-				}
-			}
-		}
-		at[a.Key] = len(out)
-		out = append(out, a)
-	}
+	walk("", v)
 	return out
 }
 

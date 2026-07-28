@@ -53,17 +53,30 @@ Building context is free when the record is dropped: slog resolves a
 
 ## Getting the context back as data
 
+`Attrs` returns the log record's error group, flattened, with keys joined along
+the path by `.`:
+
 ```go
 for _, a := range serrors.Attrs(err) {
 	fmt.Printf("%s=%v\n", a.Key, a.Value)
 }
 // component=user-service
 // op=getUserProfile
-// user_id=42
-// op2=readUserFromDB
+// cause.user_id=42
+// cause.op=readUserFromDB
+// cause.cause=sql: no rows in result set
 ```
 
-Outermost first, depth first, through `errors.Join` branches too.
+It is the record, not a second traversal that resembles it, so the two cannot
+disagree. Joined branches are told apart by index, which is what keeps siblings
+carrying the same field key from being confused with one another:
+
+```
+form=signup
+op=validateUser
+cause.0.field=email  cause.0.op=checkEmail  cause.0.cause=not an address
+cause.1.field=name   cause.1.op=checkName   cause.1.cause=empty
+```
 
 ## Mixed chains
 
