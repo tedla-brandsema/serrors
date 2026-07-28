@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -249,15 +250,34 @@ func TestCharacterisation_ReservedKeyCollision(t *testing.T) {
 	}
 }
 
-// TestCharacterisation_ErrAttrOutOfRange records current, defective behaviour
-// that later work will change: the bounds check in String() is off by one, so
-// the first out-of-range value indexes past the end of the array.
-func TestCharacterisation_ErrAttrOutOfRange(t *testing.T) {
-	v := mustPanic(t, func() { _ = ErrAttr(2).String() })
-	if _, ok := v.(error); !ok {
-		t.Fatalf("panic value %#v, want a runtime error", v)
+func TestErrAttrOutOfRange(t *testing.T) {
+	tests := []struct {
+		in   ErrAttr
+		want string
+	}{
+		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(2)"}, // the boundary that used to panic
+		{ErrAttr(2), "unknown ErrAttr(2)"},
+		{ErrAttr(-1), "unknown ErrAttr(-1)"},
 	}
-	t.Logf("panic: %v", v)
+	for _, test := range tests {
+		if got := test.in.String(); got != test.want {
+			t.Errorf("ErrAttr(%d).String(): got %q, want %q", int(test.in), got, test.want)
+		}
+	}
+}
+
+// TestErrAttrStringsComplete fails if an ErrAttr constant is added without a
+// matching entry in errAttrStrings.
+func TestErrAttrStringsComplete(t *testing.T) {
+	if int(numErrAttrs) != len(errAttrStrings) {
+		t.Fatalf("%d ErrAttr constants, %d strings", int(numErrAttrs), len(errAttrStrings))
+	}
+	for a := ErrAttr(0); a < numErrAttrs; a++ {
+		s := a.String()
+		if s == "" || strings.HasPrefix(s, "unknown") {
+			t.Errorf("ErrAttr(%d).String() = %q", int(a), s)
+		}
+	}
 }
 
 func keysOf(m map[string]any) []string {

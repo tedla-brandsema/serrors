@@ -10,22 +10,20 @@ type ErrAttr int
 const (
 	Cause ErrAttr = iota
 	Operation
+
+	numErrAttrs // sentinel: keep last, and keep errAttrStrings in step
 )
 
-var errAttrStrings = [...]string{
-	"cause",
-	"op",
+var errAttrStrings = [numErrAttrs]string{
+	Cause:     "cause",
+	Operation: "op",
 }
 
 func (e ErrAttr) String() string {
-	if e < 0 || int(e) > e.Size() {
-		return fmt.Sprintf("unknown ErrAttr(%d)", e)
+	if e < 0 || int(e) >= len(errAttrStrings) {
+		return fmt.Sprintf("unknown ErrAttr(%d)", int(e))
 	}
 	return errAttrStrings[e]
-}
-
-func (e ErrAttr) Size() int {
-	return len(errAttrStrings)
 }
 
 // StructuredError represents a structured, optionally correlated error.
