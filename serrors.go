@@ -86,10 +86,14 @@ var (
 	_ interface{ Unwrap() error } = (*StructuredError)(nil)
 )
 
-// Error returns "op: msg" for a leaf error and "op: cause" for a wrapping one.
-// If there is neither a message nor a cause it returns the operation alone.
+// Error joins the operation to whatever else the error carries, in the order
+// [StructuredError.LogValue] emits them: "op: msg: cause" when there is both a
+// message and a cause, "op: msg" for a leaf, "op: cause" for a wrapping error,
+// and the operation alone when there is neither.
 func (e *StructuredError) Error() string {
 	switch {
+	case e.Msg != "" && e.Err != nil:
+		return fmt.Sprintf("%s: %s: %v", e.Op, e.Msg, e.Err)
 	case e.Err != nil:
 		return fmt.Sprintf("%s: %v", e.Op, e.Err)
 	case e.Msg != "":

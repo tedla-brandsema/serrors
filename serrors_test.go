@@ -258,6 +258,31 @@ func TestMessageAndCauseBothEmitted(t *testing.T) {
 	if string(group) != want {
 		t.Errorf("error group:\n got %s\nwant %s", group, want)
 	}
+
+	// The string says the same thing in the same order as the group.
+	if got, want := err.Error(), "saveOrder: could not persist: sql: no rows in result set"; got != want {
+		t.Errorf("Error(): got %q, want %q", got, want)
+	}
+}
+
+func TestErrorString(t *testing.T) {
+	tests := []struct {
+		name string
+		err  *StructuredError
+		want string
+	}{
+		{"MsgAndCause", &StructuredError{Op: "saveOrder", Msg: "could not persist", Err: ErrConnect}, "saveOrder: could not persist: failed to connect"},
+		{"CauseOnly", Wrap("saveOrder", ErrConnect), "saveOrder: failed to connect"},
+		{"MsgOnly", New("loadConfig", "missing file"), "loadConfig: missing file"},
+		{"Neither", Wrap("saveOrder", nil), "saveOrder"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.err.Error(); got != test.want {
+				t.Errorf("Error(): got %q, want %q", got, test.want)
+			}
+		})
+	}
 }
 
 // "msg" is reserved like the other three, so a caller field using it is
