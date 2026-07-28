@@ -1,0 +1,50 @@
+// Package serrors provides errors that carry structured context.
+//
+// The context that explains a failure is known deep in the call stack: the row
+// that was missing, the user it belonged to, the attempt that timed out. The
+// decision to emit a log record belongs at the boundary, where the request is
+// finished and its outcome is known. Between those two points the context has
+// to survive as data. Formatting it into a message with fmt.Errorf loses it:
+// the boundary receives a sentence, and a log pipeline cannot index a sentence.
+//
+// A StructuredError holds the operation that failed, the cause, and a slice of
+// [log/slog.Attr]. It implements [log/slog.LogValuer], so a handler renders it
+// as a group, and it wraps its cause as a value rather than as a string, so
+// every layer keeps its own fields:
+//
+//	func readUserFromDB(ctx context.Context, id int) (*User, error) {
+//		row := db.QueryRowContext(ctx, query, id)
+//		if err := row.Scan(&u.Name); err != nil {
+//			return nil, serrors.Wrap("readUserFromDB", err, slog.Int("user_id", id))
+//		}
+//		...
+//	}
+//
+//	func getUserProfile(ctx context.Context, id int) (*Profile, error) {
+//		u, err := readUserFromDB(ctx, id)
+//		if err != nil {
+//			return nil, serrors.Wrap("getUserProfile", err, slog.String("component", "user-service"))
+//		}
+//		...
+//	}
+//
+//	// At the boundary:
+//	if err := handle(ctx); err != nil {
+//		logger.Error("request failed", slog.Any("error", err))
+//	}
+//
+// which records:
+//
+//	{"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
+//
+// Building the context costs nothing when the record is dropped: slog resolves
+// a LogValuer only for records the handler accepts.
+//
+// The keys the package emits itself, "op" and "cause", are reserved. A caller
+// attribute using one of them is re-keyed rather than dropped; see
+// [StructuredError.LogValue]. [Attrs] returns the same context as data, for
+// callers that need it somewhere other than a log record.
+//
+// StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
+// [errors.Unwrap] work as expected, including through [errors.Join].
+package serrors

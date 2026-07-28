@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -512,4 +514,62 @@ func TestErrAttrStringsComplete(t *testing.T) {
 			t.Errorf("ErrAttr(%d).String() = %q", int(a), s)
 		}
 	}
+}
+
+func exampleLogger() *slog.Logger {
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
+}
+
+func ExampleNew() {
+	err := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
+
+	fmt.Println(err)
+	exampleLogger().Error("startup failed", slog.Any("error", err))
+	// Output:
+	// loadConfig: missing file
+	// {"level":"ERROR","msg":"startup failed","error":{"path":"/etc/app.yaml","op":"loadConfig"}}
+}
+
+func ExampleWrap() {
+	err := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+
+	fmt.Println(err)
+	fmt.Println(errors.Is(err, sql.ErrNoRows))
+	exampleLogger().Error("query failed", slog.Any("error", err))
+	// Output:
+	// readUserFromDB: sql: no rows in result set
+	// true
+	// {"level":"ERROR","msg":"query failed","error":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}
+}
+
+// Wrapping twice keeps the fields of both layers: the inner error is nested
+// under "cause" rather than flattened into a string.
+func ExampleWrap_nested() {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	err := Wrap("getUserProfile", inner, slog.String("component", "user-service"))
+
+	exampleLogger().Error("request failed", slog.Any("error", err))
+	// Output:
+	// {"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
+}
+
+func ExampleAttrs() {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	err := Wrap("getUserProfile", inner, slog.String("component", "user-service"))
+
+	for _, a := range Attrs(err) {
+		fmt.Printf("%s=%v\n", a.Key, a.Value)
+	}
+	// Output:
+	// component=user-service
+	// op=getUserProfile
+	// user_id=42
+	// op2=readUserFromDB
 }

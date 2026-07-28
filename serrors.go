@@ -40,7 +40,9 @@ var reservedKeys = func() map[string]bool {
 // fieldPrefix is prepended to a caller attribute whose key is reserved.
 const fieldPrefix = "field_"
 
-// StructuredError represents a structured, optionally correlated error.
+// StructuredError is an error that carries the operation that failed, an
+// optional cause, and structured context as slog attributes. Use [New] or
+// [Wrap] to build one.
 type StructuredError struct {
 	Msg    string
 	Op     string
@@ -65,15 +67,8 @@ func (e *StructuredError) Unwrap() error {
 	return e.Err
 }
 
-// fields applies the collision policy to the caller-supplied attributes.
-//
-// The keys the package emits itself ("op", "cause") always win, but a
-// colliding caller attribute is never dropped: it is re-keyed to "field_"+key,
-// and if that is taken as well an incrementing suffix is appended
-// ("field_op2", "field_op3", ...).
-//
-// Two caller attributes with the same key do not both appear: the last value
-// wins, at the position of the first.
+// fields applies the collision policy described on [StructuredError.LogValue]
+// to the caller-supplied attributes.
 func (e *StructuredError) fields() []slog.Attr {
 	out := make([]slog.Attr, 0, len(e.Fields))
 	at := make(map[string]int, len(e.Fields))
@@ -104,6 +99,16 @@ func (e *StructuredError) fields() []slog.Attr {
 	return out
 }
 
+// LogValue renders the error as a group: the caller's fields, the op, and the
+// cause. A cause that is itself a [slog.LogValuer] is nested rather than
+// stringified, so the fields of every layer of the chain survive; errors joined
+// by [errors.Join] are nested as a group keyed by index.
+//
+// The keys the package emits itself ("op" and "cause") always win, but a
+// colliding caller attribute is never dropped: it is re-keyed to "field_"+key,
+// and if that is taken as well an incrementing suffix is appended
+// ("field_op2", "field_op3", ...). Two caller attributes with the same key do
+// not both appear: the last value wins, at the position of the first.
 func (e *StructuredError) LogValue() slog.Value {
 	attrs := e.fields()
 	attrs = append(attrs, slog.String(Operation.String(), e.Op))

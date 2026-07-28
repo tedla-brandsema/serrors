@@ -1,0 +1,100 @@
+# serrors
+
+Errors that carry structured context, for `log/slog`.
+
+Two layers of wrapping, one log record:
+
+```json
+{"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
+```
+
+`user_id` was known in the database layer. The decision to log was taken at the
+boundary. Nothing in between formatted it into a sentence.
+
+## Install
+
+```
+go get github.com/tedla-brandsema/serrors
+```
+
+Requires Go 1.21 (for `log/slog`). No dependencies.
+
+## Use
+
+Two constructors. `New` makes a leaf error, `Wrap` adds a layer to an existing
+one. Both take an operation name and any number of `slog.Attr`.
+
+```go
+func readUserFromDB(ctx context.Context, id int) (*User, error) {
+	if err := row.Scan(&u.Name); err != nil {
+		return nil, serrors.Wrap("readUserFromDB", err, slog.Int("user_id", id))
+	}
+	return &u, nil
+}
+
+func loadConfig(path string) (*Config, error) {
+	if !exists(path) {
+		return nil, serrors.New("loadConfig", "missing file", slog.String("path", path))
+	}
+	...
+}
+```
+
+At the boundary:
+
+```go
+logger.Error("request failed", slog.Any("error", err))
+```
+
+`Error()` reads `"op: msg"` for a leaf and `"op: cause"` for a wrap.
+
+Building context is free when the record is dropped: slog resolves a
+`LogValuer` only for records the handler accepts.
+
+## Getting the context back as data
+
+```go
+for _, a := range serrors.Attrs(err) {
+	fmt.Printf("%s=%v\n", a.Key, a.Value)
+}
+// component=user-service
+// op=getUserProfile
+// user_id=42
+// op2=readUserFromDB
+```
+
+Outermost first, depth first, through `errors.Join` branches too.
+
+## Collision policy
+
+`op` and `cause` are reserved. A caller attribute using one of them is not
+dropped and does not produce a duplicate JSON key — it is re-keyed:
+
+```go
+serrors.Wrap("getUserProfile", sql.ErrNoRows, slog.String("op", "caller-supplied"))
+```
+
+```json
+{"error":{"field_op":"caller-supplied","op":"getUserProfile","cause":"sql: no rows in result set"}}
+```
+
+If `field_op` is taken as well, the next free `field_op2`, `field_op3` is used.
+Two caller attributes with the same key collapse to the last value.
+
+## Interop
+
+`StructuredError` implements `Unwrap`, so the standard library works unchanged:
+
+```go
+errors.Is(err, sql.ErrNoRows)   // true through any number of layers
+
+var se *serrors.StructuredError
+errors.As(err, &se)             // the outermost layer
+```
+
+`errors.Join` is supported: joined children are rendered as a group keyed by
+index, and `Attrs` walks into them.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
