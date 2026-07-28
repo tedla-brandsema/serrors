@@ -811,25 +811,6 @@ func chainShapes() []struct {
 	}
 }
 
-// logTarget is what a caller hands to slog. A StructuredError goes in directly.
-// Anything else has to go through the rendering serrors applies to a cause,
-// because the package exports no entry point for an error it does not own.
-func logTarget(err error) any {
-	if se, ok := err.(*StructuredError); ok {
-		return se
-	}
-	return causeValue(err, maxChainDepth)
-}
-
-func TestChainShapesRecord(t *testing.T) {
-	for _, shape := range chainShapes() {
-		t.Run(shape.name, func(t *testing.T) {
-			t.Logf("record: %s", logJSON(t, "boom", logTarget(shape.err)))
-			t.Logf(" Attrs: %v", Attrs(shape.err))
-		})
-	}
-}
-
 // flattenRecord walks a JSON object in source order and returns one
 // "path=value" entry per leaf, joining keys with ".". It is the same rule Attrs
 // applies to the log value, applied instead to the bytes that were written.
@@ -889,7 +870,10 @@ func attrPaths(attrs []slog.Attr) []string {
 func TestChainShapesAgree(t *testing.T) {
 	for _, shape := range chainShapes() {
 		t.Run(shape.name, func(t *testing.T) {
-			raw := logJSON(t, "boom", logTarget(shape.err))
+			// Value is what a caller hands to slog whatever the outermost
+			// layer is, and for a *StructuredError it renders identically to
+			// passing the error itself; see TestValueOnStructuredError.
+			raw := logJSON(t, "boom", Value(shape.err))
 			group, ok := rawField(t, raw, "error")
 			if !ok {
 				t.Fatalf("no error value in record %s", raw)
@@ -1081,8 +1065,13 @@ func TestCyclicChainTerminates(t *testing.T) {
 		if len(attrs) == 0 {
 			t.Error("Attrs returned nothing")
 		}
-		if len(attrs) > 4*maxChainDepth {
-			t.Errorf("Attrs returned %d attrs, want a bounded number", len(attrs))
+		// Each layer of this cycle emits one field and one op, and logValue
+		// spends two units of budget per layer, so the traversal reaches
+		// maxChainDepth/2 layers and emits maxChainDepth attributes, plus one
+		// for the truncation notice. Stated in terms of the constant so it
+		// scales with it rather than pinning a measured number.
+		if want := maxChainDepth + 1; len(attrs) > want {
+			t.Errorf("Attrs returned %d attrs, want at most %d", len(attrs), want)
 		}
 	}()
 
@@ -1169,4 +1158,145 @@ func ExampleValue() {
 	exampleLogger().Error("request failed", slog.Any("error", Value(err)))
 	// Output:
 	// {"level":"ERROR","msg":"request failed","error":{"via":"boundary","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}
+}
+
+// groupValuer is a foreign LogValuer, one this package did not write, whose
+// value is a group. KNOWN.md has an entry about how such a value is treated, so
+// the path it takes has to be exercised rather than only described.
+type groupValuer struct{}
+
+func (groupValuer) Error() string { return "external failure" }
+func (groupValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("vendor", "acme"), slog.Int("code", 7))
+}
+
+// scalarValuer is a foreign LogValuer whose value is not a group, which is the
+// case that has to be wrapped in one when there is a via to carry.
+type scalarValuer struct{}
+
+func (scalarValuer) Error() string        { return "scalar failure" }
+func (scalarValuer) LogValue() slog.Value { return slog.StringValue("resolved-scalar") }
+
+// A foreign LogValuer renders itself: the package stops descending and uses the
+// value it returns, rather than reading the chain underneath it.
+func TestForeignLogValuerRendersItself(t *testing.T) {
+	err := Wrap("callVendor", groupValuer{}, slog.String("component", "billing"))
+
+	raw := logJSON(t, "boom", err)
+	t.Logf("record: %s", raw)
+
+	rec := logMap(t, "boom", err)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "boom",
+		"error": map[string]any{
+			"component": "billing",
+			"op":        "callVendor",
+			"cause": map[string]any{
+				"vendor": "acme",
+				"code":   float64(7),
+			},
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+// A foreign LogValuer that resolves to a scalar, reached through an opaque
+// wrapper, has to be given a group of its own so the via has somewhere to sit.
+func TestForeignScalarLogValuerUnderVia(t *testing.T) {
+	err := Wrap("callVendor", fmt.Errorf("transport: %w", scalarValuer{}))
+
+	raw := logJSON(t, "boom", err)
+	t.Logf("record: %s", raw)
+
+	rec := logMap(t, "boom", err)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "boom",
+		"error": map[string]any{
+			"op": "callVendor",
+			"cause": map[string]any{
+				"via":   "transport",
+				"cause": "resolved-scalar",
+			},
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+// textHandlerPairs parses a TextHandler line into key/value pairs, respecting
+// the quoting it applies to values containing spaces.
+func textHandlerPairs(t *testing.T, line string) []string {
+	t.Helper()
+	var out []string
+	for i := 0; i < len(line); {
+		for i < len(line) && line[i] == ' ' {
+			i++
+		}
+		start := i
+		for i < len(line) && line[i] != '=' {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		key := line[start:i]
+		i++ // the '='
+		if i < len(line) && line[i] == '"' {
+			i++
+			for i < len(line) && line[i] != '"' {
+				if line[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++ // the closing quote
+		} else {
+			for i < len(line) && line[i] != ' ' {
+				i++
+			}
+		}
+		out = append(out, key)
+	}
+	return out
+}
+
+// The Attrs doc comment claims its dotted paths are the same flattening slog's
+// own TextHandler applies to nested groups. That claim is repeated in the
+// README, so it is asserted here rather than left as an argument: the keys
+// TextHandler writes for the error group are exactly "error." joined to the
+// keys Attrs returns, in the same order.
+func TestAttrsMatchesTextHandlerKeys(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	joined := errors.Join(inner, New("validate", "email is empty", slog.String("field", "email")))
+	err := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
+
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && (a.Key == slog.TimeKey || a.Key == slog.LevelKey || a.Key == slog.MessageKey) {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})).Error("boom", slog.Any("error", Value(err)))
+
+	line := strings.TrimSpace(buf.String())
+	t.Logf("TextHandler: %s", line)
+
+	got := textHandlerPairs(t, line)
+	want := make([]string, 0, len(got))
+	for _, a := range Attrs(err) {
+		want = append(want, "error."+a.Key)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("keys:\n TextHandler %v\n      Attrs %v", got, want)
+	}
+	if len(want) == 0 {
+		t.Error("no keys compared; the assertion proves nothing")
+	}
 }
