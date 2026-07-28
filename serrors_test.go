@@ -789,18 +789,19 @@ func TestViaSuffixFormat(t *testing.T) {
 	}
 }
 
-// A wrapper that adds no text of its own, and one whose message does not
-// contain its child's, both keep their full message rather than losing it.
-func TestViaFallsBackToFullMessage(t *testing.T) {
+// The two ways a wrapper's contribution can come to nothing are not the same,
+// and are not treated the same.
+func TestViaContribution(t *testing.T) {
 	inner := Wrap("readUserFromDB", sql.ErrNoRows)
 
 	tests := []struct {
 		name string
 		err  error
-		want string
+		want string // empty means no via key may appear at all
 	}{
-		// Removing the child's message leaves nothing, so the whole message stays.
-		{"NoTextOfItsOwn", fmt.Errorf("%w", inner), "readUserFromDB: sql: no rows in result set"},
+		// Removing the child's message leaves nothing, so the wrapper added
+		// nothing of its own and there is no contribution to record.
+		{"NoTextOfItsOwn", fmt.Errorf("%w", inner), ""},
 		// The child's message is nowhere in the parent's, so there is nothing
 		// to cut out and the whole message stays.
 		{"ChildMessageAbsent", &rewritingWrapper{err: inner}, "rewritten"},
@@ -808,12 +809,36 @@ func TestViaFallsBackToFullMessage(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			outer := Wrap("getUserProfile", test.err)
-			cause := logMap(t, "boom", outer)["error"].(map[string]any)["cause"].(map[string]any)
-			if got := cause["via"]; got != test.want {
+			rec := logMap(t, "boom", outer)
+			t.Logf("record: %s", logJSON(t, "boom", outer))
+
+			if test.want == "" {
+				if hasKey(rec, Via.String()) {
+					t.Errorf("a via key is present, want none: %v", rec)
+				}
+				if attrs := Attrs(outer); attrLayers(t, attrs) == nil {
+					t.Error("Attrs returned nothing")
+				} else if hasViaAttr(attrs) {
+					t.Errorf("Attrs carries a via, want none: %v", attrs)
+				}
+				return
+			}
+
+			cause := rec["error"].(map[string]any)["cause"].(map[string]any)
+			if got := cause[Via.String()]; got != test.want {
 				t.Errorf("via: got %#v, want %q", got, test.want)
 			}
 		})
 	}
+}
+
+func hasViaAttr(attrs []slog.Attr) bool {
+	for _, a := range attrs {
+		if strings.TrimRight(a.Key, "0123456789") == Via.String() {
+			return true
+		}
+	}
+	return false
 }
 
 type rewritingWrapper struct{ err error }
@@ -890,4 +915,82 @@ func TestCyclicChainTerminates(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("cyclic chain did not terminate")
 	}
+}
+
+func TestValueNil(t *testing.T) {
+	v := Value(nil)
+	if v.Kind() != slog.KindGroup {
+		t.Fatalf("Value(nil) kind: got %v, want a group", v.Kind())
+	}
+	if n := len(v.Group()); n != 0 {
+		t.Errorf("Value(nil) has %d attrs, want an empty group", n)
+	}
+
+	// An empty group is dropped by slog along with its key, so a nil error
+	// contributes nothing to the record and leaves its siblings alone.
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})).Error("boom", slog.Any("error", Value(nil)), slog.String("keep", "me"))
+
+	got := strings.TrimSpace(buf.String())
+	want := `{"level":"ERROR","msg":"boom","keep":"me"}`
+	if got != want {
+		t.Errorf("record:\n got %s\nwant %s", got, want)
+	}
+}
+
+// A chain whose outermost layer is not a StructuredError keeps its structure
+// when it goes through Value, and loses all of it when it does not.
+func TestValueAtTheBoundary(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	err := fmt.Errorf("boundary: %w", inner)
+
+	direct := logJSON(t, "request failed", err)
+	t.Logf("without Value: %s", direct)
+	if hasKey(logMap(t, "request failed", err), "user_id") {
+		t.Error("user_id survived without Value; the premise of the test is stale")
+	}
+
+	through := logJSON(t, "request failed", Value(err))
+	t.Logf("   with Value: %s", through)
+
+	rec := logMap(t, "request failed", Value(err))
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "request failed",
+		"error": map[string]any{
+			"via":     "boundary",
+			"user_id": float64(42),
+			"op":      "readUserFromDB",
+			"cause":   "sql: no rows in result set",
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+func TestValueOnStructuredError(t *testing.T) {
+	err := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+
+	if got, want := logJSON(t, "boom", Value(err)), logJSON(t, "boom", err); !bytes.Equal(got, want) {
+		t.Errorf("Value changed the record for a StructuredError:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Value is what a caller reaches for when the error they hold is not one of
+// ours, which at a request boundary is the common case.
+func ExampleValue() {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	err := fmt.Errorf("boundary: %w", inner)
+
+	exampleLogger().Error("request failed", slog.Any("error", Value(err)))
+	// Output:
+	// {"level":"ERROR","msg":"request failed","error":{"via":"boundary","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}
 }

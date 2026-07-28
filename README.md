@@ -83,6 +83,22 @@ outer  := serrors.Wrap("getUserProfile", middle, slog.String("component", "user-
 `user_id` survives, and the text the middle layer added is kept under `via`.
 This works for any error type that wraps opaquely, not just `fmt.Errorf`.
 
+If the outermost layer is not a `serrors` error, which at a boundary it often
+is not, pass it through `Value`. Without it slog sees an ordinary error and
+records its message, losing every field underneath:
+
+```go
+err := fmt.Errorf("boundary: %w", inner)
+
+logger.Error("request failed", slog.Any("error", err))                  // flattened
+logger.Error("request failed", slog.Any("error", serrors.Value(err)))   // structured
+```
+
+```json
+{"error":"boundary: readUserFromDB: sql: no rows in result set"}
+{"error":{"via":"boundary","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}
+```
+
 ## Collision policy
 
 `op`, `cause` and `via` are reserved. A caller attribute using one of them is

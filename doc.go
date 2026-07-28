@@ -49,6 +49,13 @@
 //	middle := fmt.Errorf("query layer: %w", inner)
 //	{"error":{"component":"user-service","op":"getUserProfile","cause":{"via":"query layer","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
 //
+// At a boundary the error in hand is often not a *StructuredError, having been
+// wrapped once more on the way out. Handing it to slog directly flattens it
+// back to a message, so pass it through [Value], which renders any error on
+// these same terms:
+//
+//	logger.Error("request failed", slog.Any("error", serrors.Value(err)))
+//
 // The keys the package emits itself, "op", "cause" and "via", are reserved. A
 // caller attribute using one of them is re-keyed rather than dropped; see
 // [StructuredError.LogValue]. [Attrs] returns the same layers as data, for

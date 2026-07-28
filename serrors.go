@@ -53,8 +53,9 @@ const maxChainDepth = 100
 
 // truncated is what a traversal emits in place of the layers it did not reach.
 // It is prefixed with the package name because it is the one string in a record
-// that no caller wrote.
-var truncated = fmt.Sprintf("serrors: chain truncated at %d layers", maxChainDepth)
+// that no caller wrote. It quotes no figure: the record and Attrs spend the
+// budget at different rates, so there is no one count to state.
+const truncated = "serrors: chain truncated"
 
 // StructuredError is an error that carries the operation that failed, an
 // optional cause, and structured context as slog attributes. Use [New] or
@@ -164,6 +165,9 @@ func (e *StructuredError) logValue(depth int) slog.Value {
 // Children are resolved here rather than handed to slog.Any: slog resolves a
 // LogValuer held in an Attr, but not one sitting inside a slice.
 func causeValue(err error, depth int) slog.Value {
+	if err == nil {
+		return slog.GroupValue()
+	}
 	var via []string
 
 	for cur := err; depth > 0; depth-- {
@@ -187,7 +191,9 @@ func causeValue(err error, depth int) slog.Value {
 			// and the whole tail belongs in one string, as before.
 			return slog.StringValue(err.Error())
 		}
-		via = append(via, contribution(cur, child))
+		if text := contribution(cur, child); text != "" {
+			via = append(via, text)
+		}
 		cur = child
 	}
 	return slog.StringValue(truncated)
@@ -210,9 +216,15 @@ func withVia(via []string, v slog.Value) slog.Value {
 // which is what a developer wrote at that layer and the only thing an opaque
 // wrapper carries. fmt.Errorf can put the verb anywhere in the format string,
 // so the child's message is cut out wherever it sits and the separators around
-// the hole are trimmed. If the child's message is not in the parent's, or
-// nothing is left once it is removed, the parent's whole message is kept:
-// text a caller wrote is worth repeating, never worth dropping.
+// the hole are trimmed.
+//
+// The two ways that can come to nothing are not the same. If the child's
+// message is not in the parent's at all, the parent rewrote it rather than
+// added to it, and the whole message is kept, because text a caller wrote is
+// never worth dropping. If the child's message is all the parent's message was,
+// as with fmt.Errorf("%w", err), the wrapper added nothing of its own and the
+// result is empty: repeating the tail beside the structure it duplicates is
+// noise, not context. Callers skip an empty contribution.
 func contribution(parent, child error) string {
 	p, c := parent.Error(), child.Error()
 
@@ -220,10 +232,26 @@ func contribution(parent, child error) string {
 	if i < 0 {
 		return p
 	}
-	if rest := strings.Trim(p[:i]+p[i+len(c):], " \t\r\n:,;-"); rest != "" {
-		return rest
-	}
-	return p
+	return strings.Trim(p[:i]+p[i+len(c):], " \t\r\n:,;-")
+}
+
+// Value renders any error as a log value, on the same terms as
+// [StructuredError.LogValue]: layers are descended through until one that can
+// be rendered structurally is reached, the text of opaque wrappers is kept
+// under "via", joined errors are nested by index, and the traversal is bounded.
+//
+// Use it when the error being logged is not itself a *StructuredError. Handing
+// such an error to slog directly loses everything the package accumulated: a
+// [log/slog.JSONHandler] renders any value that implements error, and does not
+// implement [encoding/json.Marshaler], as its Error() string, which is the flat
+// message the structure existed to replace.
+//
+//	logger.Error("request failed", slog.Any("error", serrors.Value(err)))
+//
+// A nil error renders as an empty group, which slog drops from the record
+// along with its key, so a nil error contributes nothing.
+func Value(err error) slog.Value {
+	return causeValue(err, maxChainDepth)
 }
 
 // Attrs returns the structured context accumulated along an error chain.
@@ -281,7 +309,9 @@ func Attrs(err error) []slog.Attr {
 				return
 			}
 			if _, ok := err.(*StructuredError); !ok {
-				via = append(via, contribution(err, child))
+				if text := contribution(err, child); text != "" {
+					via = append(via, text)
+				}
 			}
 			err = child
 		}
