@@ -63,5 +63,7 @@
 // somewhere other than a log record.
 //
 // StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
-// [errors.Unwrap] work as expected, including through [errors.Join].
+// [errors.Unwrap] work as expected, including through [errors.Join]. The type
+// is built from interfaces the standard library already defines, and adds none
+// of its own.
 package serrors

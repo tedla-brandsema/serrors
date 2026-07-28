@@ -43,6 +43,20 @@ prepends a second one and the record carries the key twice. Only reachable
 through a foreign LogValuer, which can emit duplicate keys by itself anyway,
 so the collision policy does not reach it.
 
+## StructuredError cannot carry multiple causes
+
+`StructuredError` implements `Unwrap() error` and deliberately not
+`Unwrap() []error`. The two cannot coexist on one type: `errors.Is` and
+`errors.As` reach the wrapped errors through a type switch whose singular case
+comes first (`errors/wrap.go`, the `is` and `As` helpers), and a Go type switch
+takes the first matching case, so a type carrying both methods has its plural
+method ignored entirely.
+
+Carrying several causes on the type itself would therefore mean giving up the
+singular `Unwrap`, not adding to it. Multiple causes are handled by wrapping an
+`errors.Join`, which keeps the two shapes on separate types, and any future
+decision to do otherwise has to start from that trade.
+
 ## The collision policy can be walked around
 
 `StructuredError`'s fields are exported and mutable. A caller who assigns

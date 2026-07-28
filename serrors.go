@@ -24,6 +24,8 @@ var errAttrStrings = [numErrAttrs]string{
 	Via:       "via",
 }
 
+var _ fmt.Stringer = ErrAttr(0)
+
 func (e ErrAttr) String() string {
 	if e < 0 || int(e) >= len(errAttrStrings) {
 		return fmt.Sprintf("unknown ErrAttr(%d)", int(e))
@@ -66,6 +68,19 @@ type StructuredError struct {
 	Err    error
 	Fields []slog.Attr
 }
+
+// StructuredError is assembled entirely from interfaces the standard
+// library already defines. Nothing here is new except the combination.
+//
+// Only two of the three have names. Wrapping is a method shape rather
+// than an interface: errors.Unwrap, errors.Is and errors.As each assert
+// on it inline, and the standard library never gave it a name to
+// implement.
+var (
+	_ error                       = (*StructuredError)(nil)
+	_ slog.LogValuer              = (*StructuredError)(nil)
+	_ interface{ Unwrap() error } = (*StructuredError)(nil)
+)
 
 // Error returns "op: msg" for a leaf error and "op: cause" for a wrapping one.
 // If there is neither a message nor a cause it returns the operation alone.
