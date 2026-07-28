@@ -21,8 +21,9 @@ Requires Go 1.21 (for `log/slog`). No dependencies.
 
 ## Use
 
-Two constructors. `New` makes a leaf error, `Wrap` adds a layer to an existing
-one. Both take an operation name and any number of `slog.Attr`.
+One constructor. `Wrap` takes an operation name, the error underneath, and any
+number of `slog.Attr`. Every error wraps something; where there is nothing to
+wrap, name the failure with `errors.New` so callers can still match it.
 
 ```go
 func readUserFromDB(ctx context.Context, id int) (*User, error) {
@@ -32,9 +33,11 @@ func readUserFromDB(ctx context.Context, id int) (*User, error) {
 	return &u, nil
 }
 
+var errMissingFile = errors.New("missing file")
+
 func loadConfig(path string) (*Config, error) {
 	if !exists(path) {
-		return nil, serrors.New("loadConfig", "missing file", slog.String("path", path))
+		return nil, serrors.Wrap("loadConfig", errMissingFile, slog.String("path", path))
 	}
 	...
 }
@@ -49,7 +52,7 @@ logger.Error("request failed", slog.Any("error", serrors.Value(err)))
 `Value` renders any error, whatever its outermost layer is. See
 [Mixed chains](#mixed-chains) for why that matters and what happens without it.
 
-`Error()` reads `"op: msg"` for a leaf and `"op: cause"` for a wrap.
+`Error()` reads `"op: cause"`, or the operation alone when there is no cause.
 
 Building context is free when the record is dropped: slog resolves a
 `LogValuer` only for records the handler accepts.
@@ -117,8 +120,8 @@ logger.Error("request failed", slog.Any("error", serrors.Value(err)))   // struc
 
 ## Collision policy
 
-`op`, `msg`, `cause` and `via` are reserved. A caller attribute using one of
-them is not dropped and does not produce a duplicate JSON key. It is re-keyed:
+`op`, `cause` and `via` are reserved. A caller attribute using one of them is
+not dropped and does not produce a duplicate JSON key. It is re-keyed:
 
 ```go
 serrors.Wrap("getUserProfile", sql.ErrNoRows, slog.String("op", "caller-supplied"))

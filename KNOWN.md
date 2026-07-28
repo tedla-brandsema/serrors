@@ -27,7 +27,7 @@ the behaviour is another.
 its own, and the two now truncate together. Not quite exactly: `Value` spends
 one unit recognising the outermost layer before delegating, so `Attrs` starts a
 unit poorer and gives out one layer sooner. Measured on a chain of `Wrap` calls
-over a `New` leaf, the record carries 51 layers intact and `Attrs` 50, leaving a
+over a sentinel, the record carries 51 layers intact and `Attrs` 50, leaving a
 single-layer window where the record is complete and `Attrs` is truncated. The
 exact boundary depends on the shape of the chain, so treat those as the scale
 rather than as a contract.
@@ -48,18 +48,9 @@ value whose group holds `via`:
 
 `Attrs` reports the same duplication rather than resolving it, returning two
 attributes with the identical key `cause.via`. The collision policy applies to
-attributes a caller passes to `New` or `Wrap`, and a foreign LogValuer's group
+attributes a caller passes to `Wrap`, and a foreign LogValuer's group
 is neither, so nothing reaches it. Such a value can emit duplicate keys among
 its own attributes anyway.
-
-## "msg" is also slog's key for the record message
-
-A leaf error emits `msg`, and `slog.MessageKey` is `"msg"` as well. Nothing is
-done about that. Spreading `Attrs` at the top level of a record, rather than
-under a key of its own, collides with the record's own message. It is the same
-hazard as a caller field named `time` or `level`, which the package has never
-been in a position to prevent, and it is documented on `Attrs` for the same
-reason.
 
 ## StructuredError cannot carry multiple causes
 
@@ -77,8 +68,8 @@ decision to do otherwise has to start from that trade.
 
 ## ErrAttr is exported and reaches nothing
 
-`ErrAttr` and its four constants, `Cause`, `Operation`, `Via` and `Message`,
-are exported, and no exported function takes one as a parameter or returns one.
+`ErrAttr` and its three constants, `Cause`, `Operation` and `Via`, are
+exported, and no exported function takes one as a parameter or returns one.
 The only thing a caller can do with them is call `String`, to name a key when
 writing a log query without hardcoding the literal:
 
@@ -86,13 +77,11 @@ writing a log query without hardcoding the literal:
 query := serrors.Operation.String() + ":getUserProfile"
 ```
 
-Whether that earns four exported constants and an exported type, or whether the
-keys should simply be documented strings, is open. The type also carries a
-`Message` constant sitting beside `slog.MessageKey`, which is a second reason to
-look at it before v1.
+Whether that earns three exported constants and an exported type, or whether
+the keys should simply be documented strings, is open.
 
 ## The collision policy can be walked around
 
 `StructuredError`'s fields are exported and mutable. A caller who assigns
-`Fields` directly after construction, rather than passing attributes to `New`
-or `Wrap`, gets whatever they assigned, reserved keys included.
+`Fields` directly after construction, rather than passing attributes to `Wrap`,
+gets whatever they assigned, reserved keys included.

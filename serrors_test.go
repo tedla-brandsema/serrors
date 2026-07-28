@@ -14,7 +14,14 @@ import (
 	"time"
 )
 
-var ErrConnect = errors.New("failed to connect")
+var (
+	ErrConnect = errors.New("failed to connect")
+
+	// Where a failure has nothing underneath it, the reason is still an error,
+	// usually a package-level one so callers can match it.
+	errMissingFile  = errors.New("missing file")
+	errEmailIsEmpty = errors.New("email is empty")
+)
 
 // logJSON logs v under the key "error" through a slog JSONHandler and returns
 // the raw record bytes. The "time" attribute is dropped so records are
@@ -125,21 +132,21 @@ func TestStructuredError(t *testing.T) {
 		},
 		{
 			name: "WithoutCause",
-			err: New("LoadConfig",
-				"missing file",
+			err: Wrap("LoadConfig",
+				errMissingFile,
 				slog.String("file", "config.yaml"),
 			),
 			wantRecord: map[string]any{
 				"level": "ERROR",
 				"msg":   "LoadConfig: missing file",
 				"error": map[string]any{
-					"file": "config.yaml",
-					"op":   "LoadConfig",
-					"msg":  "missing file",
+					"file":  "config.yaml",
+					"op":    "LoadConfig",
+					"cause": "missing file",
 				},
 			},
 			wantMsg:    "LoadConfig: missing file",
-			wantUnwrap: nil,
+			wantUnwrap: errMissingFile,
 		},
 	}
 
@@ -186,95 +193,14 @@ func TestWrapNil(t *testing.T) {
 	}
 }
 
-// A leaf's message says what went wrong, and until now it reached Error() and
-// nothing else. A record carrying the op and the fields but not the reason is
-// missing the one part a reader starts from.
-func TestLeafMessageInRecord(t *testing.T) {
-	err := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
-
-	t.Logf("record: %s", logJSON(t, "startup failed", err))
-
-	rec := logMap(t, "startup failed", err)
-	want := map[string]any{
-		"level": "ERROR",
-		"msg":   "startup failed",
-		"error": map[string]any{
-			"path": "/etc/app.yaml",
-			"op":   "loadConfig",
-			"msg":  "missing file",
-		},
-	}
-	if !reflect.DeepEqual(rec, want) {
-		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
-	}
-}
-
-// The same at depth: a boundary that logs its own message still learns what the
-// leaf underneath it said.
-func TestLeafMessageUnderCause(t *testing.T) {
-	inner := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
-	outer := Wrap("startService", inner, slog.String("component", "api"))
-
-	t.Logf("record: %s", logJSON(t, "startup failed", Value(outer)))
-
-	rec := logMap(t, "startup failed", Value(outer))
-	want := map[string]any{
-		"level": "ERROR",
-		"msg":   "startup failed",
-		"error": map[string]any{
-			"component": "api",
-			"op":        "startService",
-			"cause": map[string]any{
-				"path": "/etc/app.yaml",
-				"op":   "loadConfig",
-				"msg":  "missing file",
-			},
-		},
-	}
-	if !reflect.DeepEqual(rec, want) {
-		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
-	}
-}
-
-// Neither constructor produces an error with both a message and a cause, but a
-// struct literal can, and both belong in the record. The group reads in the
-// order Error() reads: fields, op, msg, cause.
-func TestMessageAndCauseBothEmitted(t *testing.T) {
-	err := &StructuredError{
-		Op:     "saveOrder",
-		Msg:    "could not persist",
-		Err:    sql.ErrNoRows,
-		Fields: []slog.Attr{slog.Int("order_id", 7)},
-	}
-
-	raw := logJSON(t, "boom", err)
-	t.Logf("record: %s", raw)
-
-	group, ok := rawField(t, raw, "error")
-	if !ok {
-		t.Fatalf("no error value in record %s", raw)
-	}
-	const want = `{"order_id":7,"op":"saveOrder","msg":"could not persist","cause":"sql: no rows in result set"}`
-	if string(group) != want {
-		t.Errorf("error group:\n got %s\nwant %s", group, want)
-	}
-
-	// The string says the same thing in the same order as the group.
-	if got, want := err.Error(), "saveOrder: could not persist: sql: no rows in result set"; got != want {
-		t.Errorf("Error(): got %q, want %q", got, want)
-	}
-}
-
 func TestErrorString(t *testing.T) {
 	tests := []struct {
 		name string
 		err  *StructuredError
 		want string
 	}{
-		{"MsgAndCause", &StructuredError{Op: "saveOrder", Msg: "could not persist", Err: ErrConnect}, "saveOrder: could not persist: failed to connect"},
-		{"CauseOnly", Wrap("saveOrder", ErrConnect), "saveOrder: failed to connect"},
-		{"MsgOnly", New("loadConfig", "missing file"), "loadConfig: missing file"},
-		{"Neither", Wrap("saveOrder", nil), "saveOrder"},
+		{"WithCause", Wrap("saveOrder", ErrConnect), "saveOrder: failed to connect"},
+		{"NoCause", Wrap("saveOrder", nil), "saveOrder"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -282,30 +208,6 @@ func TestErrorString(t *testing.T) {
 				t.Errorf("Error(): got %q, want %q", got, test.want)
 			}
 		})
-	}
-}
-
-// "msg" is reserved like the other three, so a caller field using it is
-// re-keyed rather than dropped or duplicated.
-func TestMessageReservedKeyCollision(t *testing.T) {
-	err := New("loadConfig", "missing file", slog.String("msg", "caller-supplied"))
-
-	raw := logJSON(t, "boom", err)
-	t.Logf("record: %s", raw)
-
-	errObj := logMap(t, "boom", err)["error"].(map[string]any)
-	want := map[string]any{
-		"field_msg": "caller-supplied",
-		"op":        "loadConfig",
-		"msg":       "missing file",
-	}
-	if !reflect.DeepEqual(errObj, want) {
-		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
-	}
-	for k, n := range keyCounts(t, raw, "error") {
-		if n != 1 {
-			t.Errorf("key %q occurs %d times, want 1", k, n)
-		}
 	}
 }
 
@@ -483,7 +385,7 @@ func TestJoinedCause(t *testing.T) {
 	joined := errors.Join(
 		Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42)),
 		ErrConnect,
-		New("validate", "email is empty", slog.String("field", "email")),
+		Wrap("validate", errEmailIsEmpty, slog.String("field", "email")),
 	)
 	err := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
 
@@ -506,7 +408,7 @@ func TestJoinedCause(t *testing.T) {
 				"2": map[string]any{
 					"field": "email",
 					"op":    "validate",
-					"msg":   "email is empty",
+					"cause": "email is empty",
 				},
 			},
 		},
@@ -616,7 +518,7 @@ func TestAttrsCollisions(t *testing.T) {
 func TestAttrsJoined(t *testing.T) {
 	joined := errors.Join(
 		Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42)),
-		New("validate", "email is empty", slog.String("field", "email")),
+		Wrap("validate", errEmailIsEmpty, slog.String("field", "email")),
 	)
 	outer := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
 
@@ -629,7 +531,7 @@ func TestAttrsJoined(t *testing.T) {
 		slog.String("cause.0.cause", "sql: no rows in result set"),
 		slog.String("cause.1.field", "email"),
 		slog.String("cause.1.op", "validate"),
-		slog.String("cause.1.msg", "email is empty"),
+		slog.String("cause.1.cause", "email is empty"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
@@ -690,7 +592,7 @@ func TestErrAttrOutOfRange(t *testing.T) {
 		in   ErrAttr
 		want string
 	}{
-		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(4)"}, // the boundary that used to panic
+		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(3)"}, // the boundary that used to panic
 		{ErrAttr(9), "unknown ErrAttr(9)"},
 		{ErrAttr(-1), "unknown ErrAttr(-1)"},
 	}
@@ -724,16 +626,6 @@ func exampleLogger() *slog.Logger {
 			return a
 		},
 	}))
-}
-
-func ExampleNew() {
-	err := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
-
-	fmt.Println(err)
-	exampleLogger().Error("startup failed", slog.Any("error", err))
-	// Output:
-	// loadConfig: missing file
-	// {"level":"ERROR","msg":"startup failed","error":{"path":"/etc/app.yaml","op":"loadConfig","msg":"missing file"}}
 }
 
 func ExampleWrap() {
@@ -803,7 +695,7 @@ func chainShapes() []struct {
 	}{
 		{"Structured", top(leaf())},
 		{"ThroughErrorf", top(fmt.Errorf("query layer: %w", leaf()))},
-		{"ThroughJoin", top(errors.Join(leaf(), New("validate", "email is empty", slog.String("field", "email"))))},
+		{"ThroughJoin", top(errors.Join(leaf(), Wrap("validate", errEmailIsEmpty, slog.String("field", "email"))))},
 		{"ThroughErrorfThenJoin", top(fmt.Errorf("query layer: %w", errors.Join(leaf(), ErrConnect)))},
 		{"ThroughOpaqueType", top(&opaqueWrapper{msg: "repo", err: leaf()})},
 		{"StructuredNotAtTop", fmt.Errorf("boundary: %w", top(leaf()))},
@@ -1272,7 +1164,7 @@ func textHandlerPairs(t *testing.T, line string) []string {
 // keys Attrs returns, in the same order.
 func TestAttrsMatchesTextHandlerKeys(t *testing.T) {
 	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
-	joined := errors.Join(inner, New("validate", "email is empty", slog.String("field", "email")))
+	joined := errors.Join(inner, Wrap("validate", errEmailIsEmpty, slog.String("field", "email")))
 	err := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
 
 	var buf bytes.Buffer

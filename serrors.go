@@ -14,7 +14,6 @@ const (
 	Cause ErrAttr = iota
 	Operation
 	Via
-	Message
 
 	numErrAttrs // sentinel: keep last, and keep errAttrStrings in step
 )
@@ -23,7 +22,6 @@ var errAttrStrings = [numErrAttrs]string{
 	Cause:     "cause",
 	Operation: "op",
 	Via:       "via",
-	Message:   "msg",
 }
 
 var _ fmt.Stringer = ErrAttr(0)
@@ -63,12 +61,10 @@ const maxChainDepth = 100
 // budget at different rates, so there is no one count to state.
 const truncated = "serrors: chain truncated"
 
-// StructuredError is an error that carries the operation that failed, a
-// message describing it, an optional cause, and structured context as slog
-// attributes. Every one of those reaches the log record. Use [New] or [Wrap]
-// to build one.
+// StructuredError is an error that carries the operation that failed, its
+// cause, and structured context as slog attributes. All of it reaches the log
+// record. Use [Wrap] to build one.
 type StructuredError struct {
-	Msg    string
 	Op     string
 	Err    error
 	Fields []slog.Attr
@@ -87,21 +83,12 @@ var (
 	_ interface{ Unwrap() error } = (*StructuredError)(nil)
 )
 
-// Error joins the operation to whatever else the error carries, in the order
-// [StructuredError.LogValue] emits them: "op: msg: cause" when there is both a
-// message and a cause, "op: msg" for a leaf, "op: cause" for a wrapping error,
-// and the operation alone when there is neither.
+// Error returns "op: cause", or the operation alone when there is no cause.
 func (e *StructuredError) Error() string {
-	switch {
-	case e.Msg != "" && e.Err != nil:
-		return fmt.Sprintf("%s: %s: %v", e.Op, e.Msg, e.Err)
-	case e.Err != nil:
-		return fmt.Sprintf("%s: %v", e.Op, e.Err)
-	case e.Msg != "":
-		return fmt.Sprintf("%s: %s", e.Op, e.Msg)
-	default:
+	if e.Err == nil {
 		return e.Op
 	}
+	return fmt.Sprintf("%s: %v", e.Op, e.Err)
 }
 
 func (e *StructuredError) Unwrap() error {
@@ -140,8 +127,8 @@ func (e *StructuredError) fields() []slog.Attr {
 	return out
 }
 
-// LogValue renders the error as a group: the caller's fields, the op, the
-// message if there is one, and the cause.
+// LogValue renders the error as a group: the caller's fields, the op, and the
+// cause.
 //
 // The cause is rendered as structure, not as a string. A cause that wraps
 // opaquely, as [fmt.Errorf] with %w does, is descended through until a layer
@@ -151,8 +138,8 @@ func (e *StructuredError) fields() []slog.Attr {
 // "via", and several stacked wrappers are joined outermost first into one
 // value. Errors joined by [errors.Join] are nested as a group keyed by index.
 //
-// The keys the package emits itself ("op", "msg", "cause" and "via") always
-// win, but a colliding caller attribute is never dropped: it is re-keyed to
+// The keys the package emits itself ("op", "cause" and "via") always win, but
+// a colliding caller attribute is never dropped: it is re-keyed to
 // "field_"+key, and if that is taken as well an incrementing suffix is appended
 // ("field_op2", "field_op3", ...). Two caller attributes with the same key do
 // not both appear: the last value wins, at the position of the first.
@@ -169,10 +156,6 @@ func (e *StructuredError) LogValue() slog.Value {
 func (e *StructuredError) logValue(depth int) slog.Value {
 	attrs := e.fields()
 	attrs = append(attrs, slog.String(Operation.String(), e.Op))
-
-	if e.Msg != "" {
-		attrs = append(attrs, slog.String(Message.String(), e.Msg))
-	}
 
 	if e.Err != nil {
 		attrs = append(attrs, slog.Attr{Key: Cause.String(), Value: causeValue(e.Err, depth-1)})
@@ -291,7 +274,7 @@ func Value(err error) slog.Value {
 // index, as in cause.0.op and cause.1.op. Values are resolved on the way, so a
 // caller field holding a [slog.LogValuer] flattens the way the record renders
 // it. Order follows the record: within a layer, the caller's fields as they
-// were given, then the op, then the message, then the cause.
+// were given, then the op, then the cause.
 //
 // This is the same flattening slog's own TextHandler applies to nested groups,
 // and it is what makes a lateral branch representable at all: without a path,
@@ -305,12 +288,6 @@ func Value(err error) slog.Value {
 //
 // A key a caller chose that itself contains a "." will read as though it were
 // a path. Nothing here prevents that; keys are the caller's to choose.
-//
-// Nor is anything done about "msg", which a leaf error emits and which is also
-// slog's own key for the record's message. Spreading these attributes at the
-// top level of a record rather than under a key of their own will collide with
-// it. That is the same hazard as a caller field named "time" or "level", which
-// this package has never been in a position to prevent.
 //
 // The traversal is the record's, so it inherits the record's bound rather than
 // applying one of its own, and a cyclic chain returns what the record carried
@@ -344,23 +321,20 @@ func Attrs(err error) []slog.Attr {
 	return out
 }
 
-// New returns a leaf error for the operation op, described by msg and carrying
-// fields as structured context. The result is never nil.
-func New(op, msg string, fields ...slog.Attr) *StructuredError {
-	return &StructuredError{
-		Msg:    msg,
-		Op:     op,
-		Fields: fields,
-	}
-}
-
 // Wrap returns an error for the operation op with err as its cause, carrying
 // fields as structured context. Logging the result records the fields of every
 // layer of the chain, not just the outermost. The result is never nil.
 //
+// It is the only constructor, because every error wraps something. Where there
+// is nothing to wrap, name the failure with [errors.New], usually in a
+// package-level variable so callers can match it:
+//
+//	var errMissingFile = errors.New("missing file")
+//	return serrors.Wrap("loadConfig", errMissingFile, slog.String("path", p))
+//
 // Wrapping a nil err is a programming error. Rather than panic on the failure
-// path, Wrap degrades into a leaf error with no message, so the record still
-// names the operation that reported a failure it did not have.
+// path, Wrap degrades into an error with no cause, so the record still names
+// the operation that reported a failure it did not have.
 func Wrap(op string, err error, fields ...slog.Attr) *StructuredError {
 	return &StructuredError{
 		Op:     op,

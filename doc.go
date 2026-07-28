@@ -7,11 +7,10 @@
 // to survive as data. Formatting it into a message with fmt.Errorf loses it:
 // the boundary receives a sentence, and a log pipeline cannot index a sentence.
 //
-// A StructuredError holds the operation that failed, a message describing it,
-// the cause, and a slice of [log/slog.Attr]. It implements
-// [log/slog.LogValuer], so a handler renders it as a group, and it wraps its
-// cause as a value rather than as a string, so every layer keeps its own
-// fields:
+// A StructuredError holds the operation that failed, its cause, and a slice of
+// [log/slog.Attr]. It implements [log/slog.LogValuer], so a handler renders it
+// as a group, and it wraps its cause as a value rather than as a string, so
+// every layer keeps its own fields:
 //
 //	func readUserFromDB(ctx context.Context, id int) (*User, error) {
 //		row := db.QueryRowContext(ctx, query, id)
@@ -56,11 +55,11 @@
 // an error to slog flattens it back to a message. [Value] renders any error on
 // these same terms, whatever its outermost layer is.
 //
-// The keys the package emits itself, "op", "msg", "cause" and "via", are
-// reserved. A caller attribute using one of them is re-keyed rather than
-// dropped; see [StructuredError.LogValue]. [Attrs] returns that same record
-// flattened into a slice, keys joined along the path by ".", for callers that
-// need it somewhere other than a log record.
+// The keys the package emits itself, "op", "cause" and "via", are reserved. A
+// caller attribute using one of them is re-keyed rather than dropped; see
+// [StructuredError.LogValue]. [Attrs] returns that same record flattened into a
+// slice, keys joined along the path by ".", for callers that need it somewhere
+// other than a log record.
 //
 // StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
 // [errors.Unwrap] work as expected, including through [errors.Join]. The type
