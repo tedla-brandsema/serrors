@@ -142,6 +142,13 @@ errors.As(err, &se)             // the outermost layer
 `errors.Join` is supported: joined children are rendered as a group keyed by
 index, and `Attrs` walks into them.
 
+## Examples
+
+Five runnable programs are in [examples/](examples), covering layered chains,
+lateral validation errors, `errors.Is` and `errors.As` interop, redacting a
+field that a formatted message could not have given up, and feeding `Attrs`
+into a span and a response body. Each one asserts its own output.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
