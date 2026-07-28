@@ -36,12 +36,30 @@ Nobody builds a 50-layer chain, so none of this is reachable in practice, and
 making the paths charge identically is more churn than the problem is worth.
 The truncation string quotes no figure, for this reason.
 
-## A foreign LogValuer can produce a duplicate "via"
+## A foreign LogValuer can produce a duplicate key
 
-If such a value returns a group that already contains a `via` key, `withVia`
-prepends a second one and the record carries the key twice. Only reachable
-through a foreign LogValuer, which can emit duplicate keys by itself anyway,
-so the collision policy does not reach it.
+If such a value returns a group that already contains a key this package also
+emits, `withVia` prepends its own and the key appears twice. Observed with a
+value whose group holds `via`:
+
+```json
+{"op":"outer","cause":{"via":"wrapper text","via":"mine","x":"1"}}
+```
+
+`Attrs` reports the same duplication rather than resolving it, returning two
+attributes with the identical key `cause.via`. The collision policy applies to
+attributes a caller passes to `New` or `Wrap`, and a foreign LogValuer's group
+is neither, so nothing reaches it. Such a value can emit duplicate keys among
+its own attributes anyway.
+
+## "msg" is also slog's key for the record message
+
+A leaf error emits `msg`, and `slog.MessageKey` is `"msg"` as well. Nothing is
+done about that. Spreading `Attrs` at the top level of a record, rather than
+under a key of its own, collides with the record's own message. It is the same
+hazard as a caller field named `time` or `level`, which the package has never
+been in a position to prevent, and it is documented on `Attrs` for the same
+reason.
 
 ## StructuredError cannot carry multiple causes
 
@@ -56,6 +74,22 @@ Carrying several causes on the type itself would therefore mean giving up the
 singular `Unwrap`, not adding to it. Multiple causes are handled by wrapping an
 `errors.Join`, which keeps the two shapes on separate types, and any future
 decision to do otherwise has to start from that trade.
+
+## ErrAttr is exported and reaches nothing
+
+`ErrAttr` and its four constants, `Cause`, `Operation`, `Via` and `Message`,
+are exported, and no exported function takes one as a parameter or returns one.
+The only thing a caller can do with them is call `String`, to name a key when
+writing a log query without hardcoding the literal:
+
+```go
+query := serrors.Operation.String() + ":getUserProfile"
+```
+
+Whether that earns four exported constants and an exported type, or whether the
+keys should simply be documented strings, is open. The type also carries a
+`Message` constant sitting beside `slog.MessageKey`, which is a second reason to
+look at it before v1.
 
 ## The collision policy can be walked around
 

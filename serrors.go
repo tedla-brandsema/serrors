@@ -63,9 +63,10 @@ const maxChainDepth = 100
 // budget at different rates, so there is no one count to state.
 const truncated = "serrors: chain truncated"
 
-// StructuredError is an error that carries the operation that failed, an
-// optional cause, and structured context as slog attributes. Use [New] or
-// [Wrap] to build one.
+// StructuredError is an error that carries the operation that failed, a
+// message describing it, an optional cause, and structured context as slog
+// attributes. Every one of those reaches the log record. Use [New] or [Wrap]
+// to build one.
 type StructuredError struct {
 	Msg    string
 	Op     string
@@ -297,8 +298,10 @@ func Value(err error) slog.Value {
 // two joined siblings carrying the same field key are indistinguishable.
 //
 // The per-level collision policy of [StructuredError.LogValue] still applies
-// within each layer. Across layers nothing is renamed, because the path
-// already separates them.
+// within each layer. Nothing is renamed across layers, because the path already
+// distinguishes them. That is not a guarantee of unique keys: a foreign
+// [slog.LogValuer] whose group already holds a key this package also emits will
+// produce it twice, at the same path. See KNOWN.md.
 //
 // A key a caller chose that itself contains a "." will read as though it were
 // a path. Nothing here prevents that; keys are the caller's to choose.

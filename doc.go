@@ -7,10 +7,11 @@
 // to survive as data. Formatting it into a message with fmt.Errorf loses it:
 // the boundary receives a sentence, and a log pipeline cannot index a sentence.
 //
-// A StructuredError holds the operation that failed, the cause, and a slice of
-// [log/slog.Attr]. It implements [log/slog.LogValuer], so a handler renders it
-// as a group, and it wraps its cause as a value rather than as a string, so
-// every layer keeps its own fields:
+// A StructuredError holds the operation that failed, a message describing it,
+// the cause, and a slice of [log/slog.Attr]. It implements
+// [log/slog.LogValuer], so a handler renders it as a group, and it wraps its
+// cause as a value rather than as a string, so every layer keeps its own
+// fields:
 //
 //	func readUserFromDB(ctx context.Context, id int) (*User, error) {
 //		row := db.QueryRowContext(ctx, query, id)
