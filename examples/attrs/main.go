@@ -45,8 +45,8 @@ func getUserProfile(id int) error {
 	return serrors.Wrap("getUserProfile", inner, slog.String("component", "user-service"))
 }
 
-// lastSegment returns the final element of a dotted path, so a terminal
-// "cause" can be told from a caller field that merely ends in those letters.
+// lastSegment returns the final element of a dotted path, so an "op" at any
+// depth can be told from a caller field that merely ends in those letters.
 func lastSegment(key string) string {
 	if i := strings.LastIndex(key, "."); i >= 0 {
 		return key[i+1:]
@@ -78,22 +78,28 @@ func run(w io.Writer) {
 		fmt.Fprintf(w, "  %s=%v\n", a.Key, a.Value)
 	}
 
-	// The client is told which operations were involved and what was being
-	// worked on, but not what the database said. Filtering by the last path
-	// segment is enough, because the paths carry the structure.
+	// The client is told which operations were involved, and nothing else.
+	//
+	// This is an allowlist, and outbound to a client it has to be. A blocklist
+	// that dropped the keys we happen not to want today would ship every field
+	// added anywhere in the stack tomorrow, to whoever is on the other end of
+	// this response. Naming what may leave is the only version of this that
+	// stays correct as the program grows.
 	body := errorResponse{
 		Message: "could not load profile",
 		Details: map[string]string{},
 	}
 	for _, a := range attrs {
-		if lastSegment(a.Key) == "cause" {
+		if lastSegment(a.Key) != serrors.Operation.String() {
 			continue
 		}
 		body.Details[a.Key] = a.Value.String()
 	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		panic(err)
+	// Not named err: that is the error this example is inspecting, and
+	// shadowing it here would be an easy habit to copy out of this file.
+	encoded, marshalErr := json.Marshal(body)
+	if marshalErr != nil {
+		panic(marshalErr)
 	}
 	fmt.Fprintf(w, "response %s\n", encoded)
 }

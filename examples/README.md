@@ -77,8 +77,12 @@ go run ./examples/redaction
 
 `Attrs` feeding consumers that are not log records. One call fills the record, a
 tracing span, and the JSON body returned to the client. The dotted paths are
-already the shape a span expects, and they are what lets the response filter out
-the database's own message by its last path segment.
+already the shape a span expects, and they are what lets the response select the
+operation trail by last path segment.
+
+The span is internal and gets everything. The response body is an allowlist,
+naming what may leave rather than what may not, so a field added anywhere in the
+stack does not reach the client by default.
 
 ```
 go run ./examples/attrs
@@ -92,5 +96,5 @@ span GET /users/42
   cause.user_id=42
   cause.op=findUser
   cause.cause=sql: no rows in result set
-response {"message":"could not load profile","details":{"cause.op":"findUser","cause.user_id":"42","component":"user-service","op":"getUserProfile"}}
+response {"message":"could not load profile","details":{"cause.op":"findUser","op":"getUserProfile"}}
 ```
