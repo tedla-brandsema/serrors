@@ -135,6 +135,7 @@ func TestStructuredError(t *testing.T) {
 				"error": map[string]any{
 					"file": "config.yaml",
 					"op":   "LoadConfig",
+					"msg":  "missing file",
 				},
 			},
 			wantMsg:    "LoadConfig: missing file",
@@ -182,6 +183,104 @@ func TestWrapNil(t *testing.T) {
 	want := map[string]any{"order_id": float64(7), "op": "saveOrder"}
 	if !reflect.DeepEqual(errObj, want) {
 		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+}
+
+// A leaf's message says what went wrong, and until now it reached Error() and
+// nothing else. A record carrying the op and the fields but not the reason is
+// missing the one part a reader starts from.
+func TestLeafMessageInRecord(t *testing.T) {
+	err := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
+
+	t.Logf("record: %s", logJSON(t, "startup failed", err))
+
+	rec := logMap(t, "startup failed", err)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "startup failed",
+		"error": map[string]any{
+			"path": "/etc/app.yaml",
+			"op":   "loadConfig",
+			"msg":  "missing file",
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+// The same at depth: a boundary that logs its own message still learns what the
+// leaf underneath it said.
+func TestLeafMessageUnderCause(t *testing.T) {
+	inner := New("loadConfig", "missing file", slog.String("path", "/etc/app.yaml"))
+	outer := Wrap("startService", inner, slog.String("component", "api"))
+
+	t.Logf("record: %s", logJSON(t, "startup failed", Value(outer)))
+
+	rec := logMap(t, "startup failed", Value(outer))
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "startup failed",
+		"error": map[string]any{
+			"component": "api",
+			"op":        "startService",
+			"cause": map[string]any{
+				"path": "/etc/app.yaml",
+				"op":   "loadConfig",
+				"msg":  "missing file",
+			},
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+// Neither constructor produces an error with both a message and a cause, but a
+// struct literal can, and both belong in the record. The group reads in the
+// order Error() reads: fields, op, msg, cause.
+func TestMessageAndCauseBothEmitted(t *testing.T) {
+	err := &StructuredError{
+		Op:     "saveOrder",
+		Msg:    "could not persist",
+		Err:    sql.ErrNoRows,
+		Fields: []slog.Attr{slog.Int("order_id", 7)},
+	}
+
+	raw := logJSON(t, "boom", err)
+	t.Logf("record: %s", raw)
+
+	group, ok := rawField(t, raw, "error")
+	if !ok {
+		t.Fatalf("no error value in record %s", raw)
+	}
+	const want = `{"order_id":7,"op":"saveOrder","msg":"could not persist","cause":"sql: no rows in result set"}`
+	if string(group) != want {
+		t.Errorf("error group:\n got %s\nwant %s", group, want)
+	}
+}
+
+// "msg" is reserved like the other three, so a caller field using it is
+// re-keyed rather than dropped or duplicated.
+func TestMessageReservedKeyCollision(t *testing.T) {
+	err := New("loadConfig", "missing file", slog.String("msg", "caller-supplied"))
+
+	raw := logJSON(t, "boom", err)
+	t.Logf("record: %s", raw)
+
+	errObj := logMap(t, "boom", err)["error"].(map[string]any)
+	want := map[string]any{
+		"field_msg": "caller-supplied",
+		"op":        "loadConfig",
+		"msg":       "missing file",
+	}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+	for k, n := range keyCounts(t, raw, "error") {
+		if n != 1 {
+			t.Errorf("key %q occurs %d times, want 1", k, n)
+		}
 	}
 }
 
@@ -382,6 +481,7 @@ func TestJoinedCause(t *testing.T) {
 				"2": map[string]any{
 					"field": "email",
 					"op":    "validate",
+					"msg":   "email is empty",
 				},
 			},
 		},
@@ -504,6 +604,7 @@ func TestAttrsJoined(t *testing.T) {
 		slog.String("cause.0.cause", "sql: no rows in result set"),
 		slog.String("cause.1.field", "email"),
 		slog.String("cause.1.op", "validate"),
+		slog.String("cause.1.msg", "email is empty"),
 	}
 	if !attrsEqual(got, want) {
 		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
@@ -564,7 +665,7 @@ func TestErrAttrOutOfRange(t *testing.T) {
 		in   ErrAttr
 		want string
 	}{
-		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(3)"}, // the boundary that used to panic
+		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(4)"}, // the boundary that used to panic
 		{ErrAttr(9), "unknown ErrAttr(9)"},
 		{ErrAttr(-1), "unknown ErrAttr(-1)"},
 	}
@@ -607,7 +708,7 @@ func ExampleNew() {
 	exampleLogger().Error("startup failed", slog.Any("error", err))
 	// Output:
 	// loadConfig: missing file
-	// {"level":"ERROR","msg":"startup failed","error":{"path":"/etc/app.yaml","op":"loadConfig"}}
+	// {"level":"ERROR","msg":"startup failed","error":{"path":"/etc/app.yaml","op":"loadConfig","msg":"missing file"}}
 }
 
 func ExampleWrap() {

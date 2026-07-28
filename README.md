@@ -117,8 +117,8 @@ logger.Error("request failed", slog.Any("error", serrors.Value(err)))   // struc
 
 ## Collision policy
 
-`op`, `cause` and `via` are reserved. A caller attribute using one of them is
-not dropped and does not produce a duplicate JSON key. It is re-keyed:
+`op`, `msg`, `cause` and `via` are reserved. A caller attribute using one of
+them is not dropped and does not produce a duplicate JSON key. It is re-keyed:
 
 ```go
 serrors.Wrap("getUserProfile", sql.ErrNoRows, slog.String("op", "caller-supplied"))
