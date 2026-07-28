@@ -352,6 +352,138 @@ func TestCallerDuplicateKeyLastWins(t *testing.T) {
 	}
 }
 
+func TestJoinedCause(t *testing.T) {
+	joined := errors.Join(
+		Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42)),
+		ErrConnect,
+		New("validate", "email is empty", slog.String("field", "email")),
+	)
+	err := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
+
+	t.Logf("record: %s", logJSON(t, "getUserProfile failed", err))
+
+	rec := logMap(t, "getUserProfile failed", err)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "getUserProfile failed",
+		"error": map[string]any{
+			"component": "user-service",
+			"op":        "getUserProfile",
+			"cause": map[string]any{
+				"0": map[string]any{
+					"user_id": float64(42),
+					"op":      "readUserFromDB",
+					"cause":   "sql: no rows in result set",
+				},
+				"1": "failed to connect",
+				"2": map[string]any{
+					"field": "email",
+					"op":    "validate",
+				},
+			},
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+// TestJoinedCauseTheWrongWay is here to document the trap the implementation
+// avoids: slog resolves a LogValuer held in an Attr, but not one sitting inside
+// a []any handed to slog.Any. The encoder then reaches the raw structs. This is
+// what serrors must never emit.
+func TestJoinedCauseTheWrongWay(t *testing.T) {
+	children := []any{
+		Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42)),
+		ErrConnect,
+	}
+
+	raw := logJSON(t, "boom", children)
+	t.Logf("record: %s", raw)
+
+	const want = `{"level":"ERROR","msg":"boom","error":[{"Msg":"","Op":"readUserFromDB","Err":{},"Fields":[{"Key":"user_id","Value":{}}]},{}]}`
+	if string(raw) != want {
+		t.Errorf("record:\n got %s\nwant %s", raw, want)
+	}
+}
+
+func TestAttrs(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	outer := Wrap("getUserProfile", inner, slog.String("component", "user-service"))
+
+	got := Attrs(outer)
+	want := []slog.Attr{
+		slog.String("component", "user-service"),
+		slog.String("op", "getUserProfile"),
+		slog.Int("user_id", 42),
+		slog.String("op2", "readUserFromDB"),
+	}
+	if !attrsEqual(got, want) {
+		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestAttrsCollisions(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows,
+		slog.String("op", "caller-supplied"),
+		slog.Int("attempt", 3),
+	)
+	outer := Wrap("getUserProfile", inner, slog.Int("attempt", 1))
+
+	got := Attrs(outer)
+	want := []slog.Attr{
+		slog.Int("attempt", 3), // caller versus caller: last one wins
+		slog.String("op", "getUserProfile"),
+		slog.String("field_op", "caller-supplied"),
+		slog.String("op2", "readUserFromDB"),
+	}
+	if !attrsEqual(got, want) {
+		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestAttrsJoined(t *testing.T) {
+	joined := errors.Join(
+		Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42)),
+		New("validate", "email is empty", slog.String("field", "email")),
+	)
+	outer := Wrap("getUserProfile", joined, slog.String("component", "user-service"))
+
+	got := Attrs(outer)
+	want := []slog.Attr{
+		slog.String("component", "user-service"),
+		slog.String("op", "getUserProfile"),
+		slog.Int("user_id", 42),
+		slog.String("op2", "readUserFromDB"),
+		slog.String("field", "email"),
+		slog.String("op3", "validate"),
+	}
+	if !attrsEqual(got, want) {
+		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestAttrsNil(t *testing.T) {
+	if got := Attrs(nil); len(got) != 0 {
+		t.Errorf("Attrs(nil): got %v, want empty", got)
+	}
+	if got := Attrs(ErrConnect); len(got) != 0 {
+		t.Errorf("Attrs(plain): got %v, want empty", got)
+	}
+}
+
+func attrsEqual(a, b []slog.Attr) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !a[i].Equal(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func TestErrAttrOutOfRange(t *testing.T) {
 	tests := []struct {
 		in   ErrAttr

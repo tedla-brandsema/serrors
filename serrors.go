@@ -3,6 +3,7 @@ package serrors
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 )
 
 type ErrAttr int
@@ -108,18 +109,92 @@ func (e *StructuredError) LogValue() slog.Value {
 	attrs = append(attrs, slog.String(Operation.String(), e.Op))
 
 	if e.Err != nil {
-		// A cause that is itself a LogValuer is attached as a value, not a
-		// string: the handler resolves it into a nested group, so the fields of
-		// every layer survive. slog resolves nested LogValuers inside a
-		// GroupValue for us, so there is no recursion to do here.
-		if _, ok := e.Err.(slog.LogValuer); ok {
-			attrs = append(attrs, slog.Any(Cause.String(), e.Err))
-		} else {
-			attrs = append(attrs, slog.String(Cause.String(), e.Err.Error()))
-		}
+		attrs = append(attrs, slog.Attr{Key: Cause.String(), Value: causeValue(e.Err)})
 	}
 
 	return slog.GroupValue(attrs...)
+}
+
+// causeValue renders err as a log value. A LogValuer becomes a nested group, so
+// the fields of every layer survive instead of collapsing into one string. An
+// error joining several others becomes a group keyed by index. Anything else
+// falls back to its message.
+//
+// Children are resolved here rather than handed to slog.Any: slog resolves a
+// LogValuer held in an Attr, but not one sitting inside a slice.
+func causeValue(err error) slog.Value {
+	switch e := err.(type) {
+	case slog.LogValuer:
+		return e.LogValue()
+	case interface{ Unwrap() []error }:
+		errs := e.Unwrap()
+		attrs := make([]slog.Attr, len(errs))
+		for i, c := range errs {
+			attrs[i] = slog.Attr{Key: strconv.Itoa(i), Value: causeValue(c)}
+		}
+		return slog.GroupValue(attrs...)
+	default:
+		return slog.StringValue(err.Error())
+	}
+}
+
+// Attrs returns the structured context accumulated along an error chain.
+//
+// Layers are visited outermost first and depth first, the order errors.Is and
+// errors.As use, including through errors joined by errors.Join. Each
+// *StructuredError contributes its fields, in the order they were given,
+// followed by its op. Other errors contribute nothing.
+//
+// The collision policy of LogValue applies across the whole slice, so no key
+// appears twice: a caller attribute whose key is reserved is re-keyed with a
+// "field_" prefix, two caller attributes with the same key collapse to the last
+// value, and the op of each layer after the first is suffixed "op2", "op3" and
+// so on.
+func Attrs(err error) []slog.Attr {
+	var raw []slog.Attr
+
+	var walk func(error)
+	walk = func(err error) {
+		for err != nil {
+			if se, ok := err.(*StructuredError); ok {
+				raw = append(raw, se.fields()...)
+				raw = append(raw, slog.String(Operation.String(), se.Op))
+			}
+			switch u := err.(type) {
+			case interface{ Unwrap() error }:
+				err = u.Unwrap()
+			case interface{ Unwrap() []error }:
+				for _, c := range u.Unwrap() {
+					walk(c)
+				}
+				return
+			default:
+				return
+			}
+		}
+	}
+	walk(err)
+
+	out := make([]slog.Attr, 0, len(raw))
+	at := make(map[string]int, len(raw))
+	for _, a := range raw {
+		if i, ok := at[a.Key]; ok {
+			if !reservedKeys[a.Key] {
+				out[i] = a // caller versus caller: last one wins
+				continue
+			}
+			base := a.Key
+			for n := 2; ; n++ { // one op per layer, so keep them all
+				a.Key = fmt.Sprintf("%s%d", base, n)
+				if _, taken := at[a.Key]; !taken {
+					break
+				}
+			}
+		}
+		at[a.Key] = len(out)
+		out = append(out, a)
+	}
+	return out
 }
 
 // New returns a leaf error for the operation op, described by msg and carrying
