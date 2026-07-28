@@ -6,7 +6,7 @@ of task 1, before any behavioural change. Records are produced by
 
 ## Two layers of wrapping: the inner layer's fields are lost
 
-`TestCharacterisation_NestedCauseIsFlattened` — inner
+From `TestCharacterisation_NestedCauseIsFlattened`, with inner
 `New("readUserFromDB", "", sql.ErrNoRows, slog.Int("user_id", 42))` wrapped in
 `New("getUserProfile", "", inner, slog.String("component", "user-service"))`.
 
@@ -19,7 +19,7 @@ string by `e.Err.Error()`.
 
 ## Reserved key collision: duplicate keys in one JSON object
 
-`TestCharacterisation_ReservedKeyCollision` —
+From `TestCharacterisation_ReservedKeyCollision`, with
 `New("getUserProfile", "", sql.ErrNoRows, slog.String("op", "caller-supplied"), slog.String("cause", "caller-supplied"))`.
 
 ```json
@@ -31,7 +31,7 @@ depends on its JSON parser.
 
 ## ErrAttr bounds
 
-`TestCharacterisation_ErrAttrOutOfRange` — `ErrAttr(2).String()` panics:
+From `TestCharacterisation_ErrAttrOutOfRange`: `ErrAttr(2).String()` panics.
 
 ```
 runtime error: index out of range [2] with length 2

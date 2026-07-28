@@ -405,10 +405,47 @@ func TestJoinedCauseTheWrongWay(t *testing.T) {
 	raw := logJSON(t, "boom", children)
 	t.Logf("record: %s", raw)
 
-	const want = `{"level":"ERROR","msg":"boom","error":[{"Msg":"","Op":"readUserFromDB","Err":{},"Fields":[{"Key":"user_id","Value":{}}]},{}]}`
-	if string(raw) != want {
-		t.Errorf("record:\n got %s\nwant %s", raw, want)
+	// Assert the properties that matter rather than the exact bytes. How
+	// encoding/json renders a struct whose fields are unexported is the standard
+	// library's business and may change; that the children arrive unresolved is
+	// serrors' business and must not.
+	value, ok := rawField(t, raw, "error")
+	if !ok {
+		t.Fatalf("no error value in record %s", raw)
 	}
+	if value[0] != '[' {
+		t.Errorf("error is a JSON %c, want an array: %s", value[0], value)
+	}
+
+	// Had the children been resolved, these would be attributes of the record.
+	// They are not: the encoder walked the structs instead, so the field the
+	// child carried is nowhere to be found under its own name.
+	rec := logMap(t, "boom", children)
+	for _, key := range []string{"user_id", Operation.String(), Cause.String()} {
+		if hasKey(rec, key) {
+			t.Errorf("key %q is present, so the children were resolved: %s", key, raw)
+		}
+	}
+}
+
+// hasKey reports whether key occurs as an object key anywhere in a decoded
+// record, at any depth.
+func hasKey(v any, key string) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, vv := range t {
+			if k == key || hasKey(vv, key) {
+				return true
+			}
+		}
+	case []any:
+		for _, vv := range t {
+			if hasKey(vv, key) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestAttrs(t *testing.T) {

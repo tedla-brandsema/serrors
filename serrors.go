@@ -132,9 +132,9 @@ func (e *StructuredError) fields() []slog.Attr {
 // ("field_op2", "field_op3", ...). Two caller attributes with the same key do
 // not both appear: the last value wins, at the position of the first.
 //
-// At most [maxChainDepth] layers are traversed, so a cyclic chain terminates
-// with the structure gathered so far rather than running until the stack is
-// exhausted.
+// The traversal is bounded, so a cyclic chain terminates with the structure
+// gathered so far rather than running until the stack is exhausted. The layers
+// left unread are reported in place of the cause.
 func (e *StructuredError) LogValue() slog.Value {
 	return e.logValue(maxChainDepth)
 }
@@ -243,8 +243,8 @@ func contribution(parent, child error) string {
 // value, and the op of each layer after the first is suffixed "op2", "op3" and
 // so on.
 //
-// At most [maxChainDepth] layers are visited, so a cyclic chain returns what
-// was gathered before the limit rather than growing the slice forever.
+// The traversal is bounded, so a cyclic chain returns what was gathered before
+// the limit rather than growing the slice forever.
 func Attrs(err error) []slog.Attr {
 	var raw []slog.Attr
 
