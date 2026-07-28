@@ -92,37 +92,6 @@ func rawField(t *testing.T, raw []byte, key string) ([]byte, bool) {
 	return nil, false
 }
 
-// hasKey reports whether key occurs anywhere in the decoded record.
-func hasKey(v any, key string) bool {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, vv := range t {
-			if k == key || hasKey(vv, key) {
-				return true
-			}
-		}
-	case []any:
-		for _, vv := range t {
-			if hasKey(vv, key) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// mustPanic runs f and returns the recovered value, failing if f did not panic.
-func mustPanic(t *testing.T, f func()) (v any) {
-	t.Helper()
-	defer func() {
-		if v = recover(); v == nil {
-			t.Error("expected panic, got none")
-		}
-	}()
-	f()
-	return nil
-}
-
 func TestStructuredError(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -195,38 +164,93 @@ func TestStructuredError(t *testing.T) {
 	}
 }
 
-// TestCharacterisation_NestedCauseIsFlattened records current, defective
-// behaviour that later work will change: a wrapped StructuredError is reduced
-// to its Error() string, so every field below the outermost layer is lost.
-func TestCharacterisation_NestedCauseIsFlattened(t *testing.T) {
+func TestNestedCause(t *testing.T) {
 	inner := New("readUserFromDB", "", sql.ErrNoRows, slog.Int("user_id", 42))
 	outer := New("getUserProfile", "", inner, slog.String("component", "user-service"))
 
-	raw := logJSON(t, outer.Error(), outer)
-	t.Logf("record: %s", raw)
+	t.Logf("record: %s", logJSON(t, outer.Error(), outer))
 
 	rec := logMap(t, outer.Error(), outer)
-	errObj, ok := rec["error"].(map[string]any)
-	if !ok {
-		t.Fatalf("error is not an object: %#v", rec["error"])
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "getUserProfile: readUserFromDB: sql: no rows in result set",
+		"error": map[string]any{
+			"component": "user-service",
+			"op":        "getUserProfile",
+			"cause": map[string]any{
+				"user_id": float64(42),
+				"op":      "readUserFromDB",
+				"cause":   "sql: no rows in result set",
+			},
+		},
 	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
 
-	wantKeys := []string{"component", "op", "cause"}
-	if len(errObj) != len(wantKeys) {
-		t.Errorf("error keys: got %v, want exactly %v", keysOf(errObj), wantKeys)
-	}
-	for _, k := range wantKeys {
-		if _, ok := errObj[k]; !ok {
-			t.Errorf("missing key %q", k)
-		}
-	}
+func TestNestedCauseThreeLayers(t *testing.T) {
+	l3 := New("readUserFromDB", "", sql.ErrNoRows, slog.Int("user_id", 42))
+	l2 := New("loadProfile", "", l3, slog.String("cache", "miss"))
+	l1 := New("handleRequest", "", l2, slog.String("component", "user-service"))
 
-	if _, ok := errObj["cause"].(string); !ok {
-		t.Errorf("cause: got %#v, want string", errObj["cause"])
-	}
+	t.Logf("record: %s", logJSON(t, l1.Error(), l1))
 
-	if hasKey(rec, "user_id") {
-		t.Error("user_id survived; the inner layer is no longer flattened")
+	rec := logMap(t, l1.Error(), l1)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "handleRequest: loadProfile: readUserFromDB: sql: no rows in result set",
+		"error": map[string]any{
+			"component": "user-service",
+			"op":        "handleRequest",
+			"cause": map[string]any{
+				"cache": "miss",
+				"op":    "loadProfile",
+				"cause": map[string]any{
+					"user_id": float64(42),
+					"op":      "readUserFromDB",
+					"cause":   "sql: no rows in result set",
+				},
+			},
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+}
+
+func TestPlainCauseRendersAsString(t *testing.T) {
+	err := New("CreateUser", "", ErrConnect, slog.Int("attempt", 3))
+
+	rec := logMap(t, err.Error(), err)
+	errObj := rec["error"].(map[string]any)
+	if got, want := errObj["cause"], "failed to connect"; got != want {
+		t.Errorf("cause: got %#v, want %q", got, want)
+	}
+}
+
+type countingValuer struct{ n *int }
+
+func (c countingValuer) LogValue() slog.Value {
+	*c.n++
+	return slog.StringValue("expensive")
+}
+
+// TestLogValueNotCalledBelowLevel documents that accumulating context is free
+// on the suppressed path: a record below the handler's level never resolves
+// its LogValuers.
+func TestLogValueNotCalledBelowLevel(t *testing.T) {
+	var calls int
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	logger.Debug("suppressed", slog.Any("error", countingValuer{&calls}))
+
+	if calls != 0 {
+		t.Errorf("LogValue called %d times, want 0", calls)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("handler wrote %q, want nothing", buf.String())
 	}
 }
 
@@ -278,12 +302,4 @@ func TestErrAttrStringsComplete(t *testing.T) {
 			t.Errorf("ErrAttr(%d).String() = %q", int(a), s)
 		}
 	}
-}
-
-func keysOf(m map[string]any) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	return ks
 }
