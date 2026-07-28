@@ -43,8 +43,11 @@ func loadConfig(path string) (*Config, error) {
 At the boundary:
 
 ```go
-logger.Error("request failed", slog.Any("error", err))
+logger.Error("request failed", slog.Any("error", serrors.Value(err)))
 ```
+
+`Value` renders any error, whatever its outermost layer is. See
+[Mixed chains](#mixed-chains) for why that matters and what happens without it.
 
 `Error()` reads `"op: msg"` for a leaf and `"op: cause"` for a wrap.
 
@@ -96,9 +99,9 @@ outer  := serrors.Wrap("getUserProfile", middle, slog.String("component", "user-
 `user_id` survives, and the text the middle layer added is kept under `via`.
 This works for any error type that wraps opaquely, not just `fmt.Errorf`.
 
-If the outermost layer is not a `serrors` error, which at a boundary it often
-is not, pass it through `Value`. Without it slog sees an ordinary error and
-records its message, losing every field underneath:
+This is why the boundary above uses `Value`. When the outermost layer is not a
+`serrors` error, which at a boundary it often is not, slog sees an ordinary
+error and records its message, losing every field underneath:
 
 ```go
 err := fmt.Errorf("boundary: %w", inner)

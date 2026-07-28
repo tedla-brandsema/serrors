@@ -46,11 +46,13 @@ var reservedKeys = func() map[string]bool {
 // fieldPrefix is prepended to a caller attribute whose key is reserved.
 const fieldPrefix = "field_"
 
-// maxChainDepth bounds how many layers of an error chain the package will
-// traverse. An error chain can be cyclic, and the standard library will follow
-// one until it exhausts the stack; a logging call is a bad place to find that
-// out. The limit matches slog's own maxLogValues, and no chain a program builds
-// on purpose comes close to it.
+// maxChainDepth bounds the traversal of an error chain. A chain can be cyclic,
+// and the standard library will follow one until it exhausts the stack; a
+// logging call is a bad place to find that out. The figure matches slog's own
+// maxLogValues, and no chain a program builds on purpose comes close to it.
+//
+// It counts budget rather than layers, and a StructuredError layer costs two,
+// so the depth actually reached is about half this. See KNOWN.md.
 const maxChainDepth = 100
 
 // truncated is what a traversal emits in place of the layers it did not reach.
@@ -239,7 +241,7 @@ func withVia(via []string, v slog.Value) slog.Value {
 // never worth dropping. If the child's message is all the parent's message was,
 // as with fmt.Errorf("%w", err), the wrapper added nothing of its own and the
 // result is empty: repeating the tail beside the structure it duplicates is
-// noise, not context. Callers skip an empty contribution.
+// noise, not context. The caller skips an empty contribution.
 func contribution(parent, child error) string {
 	p, c := parent.Error(), child.Error()
 
