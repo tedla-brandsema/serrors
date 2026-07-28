@@ -47,11 +47,17 @@ type StructuredError struct {
 	Fields []slog.Attr
 }
 
+// Error returns "op: msg" for a leaf error and "op: cause" for a wrapping one.
+// If there is neither a message nor a cause it returns the operation alone.
 func (e *StructuredError) Error() string {
-	if e.Err != nil {
+	switch {
+	case e.Err != nil:
 		return fmt.Sprintf("%s: %v", e.Op, e.Err)
+	case e.Msg != "":
+		return fmt.Sprintf("%s: %s", e.Op, e.Msg)
+	default:
+		return e.Op
 	}
-	return e.Msg
 }
 
 func (e *StructuredError) Unwrap() error {
@@ -116,10 +122,25 @@ func (e *StructuredError) LogValue() slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
-// New creates a StructuredError with optional span correlation.
-func New(op, msg string, err error, fields ...slog.Attr) error {
+// New returns a leaf error for the operation op, described by msg and carrying
+// fields as structured context. The result is never nil.
+func New(op, msg string, fields ...slog.Attr) *StructuredError {
 	return &StructuredError{
 		Msg:    msg,
+		Op:     op,
+		Fields: fields,
+	}
+}
+
+// Wrap returns an error for the operation op with err as its cause, carrying
+// fields as structured context. Logging the result records the fields of every
+// layer of the chain, not just the outermost. The result is never nil.
+//
+// Wrapping a nil err is a programming error. Rather than panic on the failure
+// path, Wrap degrades into a leaf error with no message, so the record still
+// names the operation that reported a failure it did not have.
+func Wrap(op string, err error, fields ...slog.Attr) *StructuredError {
+	return &StructuredError{
 		Op:     op,
 		Err:    err,
 		Fields: fields,

@@ -102,8 +102,7 @@ func TestStructuredError(t *testing.T) {
 	}{
 		{
 			name: "WithFieldsAndCause",
-			err: New("CreateUser",
-				"could not create user",
+			err: Wrap("CreateUser",
 				ErrConnect,
 				slog.Int("user_id", 1234),
 				slog.Bool("retry", true),
@@ -125,18 +124,17 @@ func TestStructuredError(t *testing.T) {
 			name: "WithoutCause",
 			err: New("LoadConfig",
 				"missing file",
-				nil,
 				slog.String("file", "config.yaml"),
 			),
 			wantRecord: map[string]any{
 				"level": "ERROR",
-				"msg":   "missing file",
+				"msg":   "LoadConfig: missing file",
 				"error": map[string]any{
 					"file": "config.yaml",
 					"op":   "LoadConfig",
 				},
 			},
-			wantMsg:    "missing file",
+			wantMsg:    "LoadConfig: missing file",
 			wantUnwrap: nil,
 		},
 	}
@@ -164,9 +162,29 @@ func TestStructuredError(t *testing.T) {
 	}
 }
 
+func TestWrapNil(t *testing.T) {
+	err := Wrap("saveOrder", nil, slog.Int("order_id", 7))
+
+	if err == nil {
+		t.Fatal("Wrap returned nil")
+	}
+	if got, want := err.Error(), "saveOrder"; got != want {
+		t.Errorf("Error(): got %q, want %q", got, want)
+	}
+	if got := errors.Unwrap(err); got != nil {
+		t.Errorf("Unwrap(): got %v, want nil", got)
+	}
+
+	errObj := logMap(t, err.Error(), err)["error"].(map[string]any)
+	want := map[string]any{"order_id": float64(7), "op": "saveOrder"}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+}
+
 func TestNestedCause(t *testing.T) {
-	inner := New("readUserFromDB", "", sql.ErrNoRows, slog.Int("user_id", 42))
-	outer := New("getUserProfile", "", inner, slog.String("component", "user-service"))
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	outer := Wrap("getUserProfile", inner, slog.String("component", "user-service"))
 
 	t.Logf("record: %s", logJSON(t, outer.Error(), outer))
 
@@ -190,9 +208,9 @@ func TestNestedCause(t *testing.T) {
 }
 
 func TestNestedCauseThreeLayers(t *testing.T) {
-	l3 := New("readUserFromDB", "", sql.ErrNoRows, slog.Int("user_id", 42))
-	l2 := New("loadProfile", "", l3, slog.String("cache", "miss"))
-	l1 := New("handleRequest", "", l2, slog.String("component", "user-service"))
+	l3 := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	l2 := Wrap("loadProfile", l3, slog.String("cache", "miss"))
+	l1 := Wrap("handleRequest", l2, slog.String("component", "user-service"))
 
 	t.Logf("record: %s", logJSON(t, l1.Error(), l1))
 
@@ -220,7 +238,7 @@ func TestNestedCauseThreeLayers(t *testing.T) {
 }
 
 func TestPlainCauseRendersAsString(t *testing.T) {
-	err := New("CreateUser", "", ErrConnect, slog.Int("attempt", 3))
+	err := Wrap("CreateUser", ErrConnect, slog.Int("attempt", 3))
 
 	rec := logMap(t, err.Error(), err)
 	errObj := rec["error"].(map[string]any)
@@ -255,7 +273,7 @@ func TestLogValueNotCalledBelowLevel(t *testing.T) {
 }
 
 func TestReservedKeyCollision(t *testing.T) {
-	err := New("getUserProfile", "", sql.ErrNoRows,
+	err := Wrap("getUserProfile", sql.ErrNoRows,
 		slog.String("op", "caller-supplied"),
 		slog.String("cause", "caller-supplied"),
 	)
@@ -286,7 +304,7 @@ func TestReservedKeyCollision(t *testing.T) {
 }
 
 func TestReservedKeyCollisionPrefixTaken(t *testing.T) {
-	err := New("getUserProfile", "", sql.ErrNoRows,
+	err := Wrap("getUserProfile", sql.ErrNoRows,
 		slog.String("op", "caller-supplied"),
 		slog.String("field_op", "also-caller-supplied"),
 	)
@@ -307,7 +325,7 @@ func TestReservedKeyCollisionPrefixTaken(t *testing.T) {
 }
 
 func TestCallerDuplicateKeyLastWins(t *testing.T) {
-	err := New("getUserProfile", "", sql.ErrNoRows,
+	err := Wrap("getUserProfile", sql.ErrNoRows,
 		slog.Int("attempt", 1),
 		slog.String("region", "eu-west-1"),
 		slog.Int("attempt", 3),
