@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 var ErrConnect = errors.New("failed to connect")
@@ -491,8 +493,8 @@ func TestErrAttrOutOfRange(t *testing.T) {
 		in   ErrAttr
 		want string
 	}{
-		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(2)"}, // the boundary that used to panic
-		{ErrAttr(2), "unknown ErrAttr(2)"},
+		{ErrAttr(len(errAttrStrings)), "unknown ErrAttr(3)"}, // the boundary that used to panic
+		{ErrAttr(9), "unknown ErrAttr(9)"},
 		{ErrAttr(-1), "unknown ErrAttr(-1)"},
 	}
 	for _, test := range tests {
@@ -572,4 +574,283 @@ func ExampleAttrs() {
 	// op=getUserProfile
 	// user_id=42
 	// op2=readUserFromDB
+}
+
+// opaqueWrapper is an error that wraps without implementing anything serrors
+// recognises, standing in for the wrapper types third-party libraries define.
+type opaqueWrapper struct {
+	msg string
+	err error
+}
+
+func (o *opaqueWrapper) Error() string { return o.msg + ": " + o.err.Error() }
+func (o *opaqueWrapper) Unwrap() error { return o.err }
+
+// chainShapes covers every arrangement of layers the package has to render:
+// structured errors adjacent, separated by an opaque wrapper, joined, and with
+// the outermost layer not a StructuredError at all.
+func chainShapes() []struct {
+	name string
+	err  error
+} {
+	leaf := func() *StructuredError {
+		return Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	}
+	top := func(err error) *StructuredError {
+		return Wrap("getUserProfile", err, slog.String("component", "user-service"))
+	}
+	return []struct {
+		name string
+		err  error
+	}{
+		{"Structured", top(leaf())},
+		{"ThroughErrorf", top(fmt.Errorf("query layer: %w", leaf()))},
+		{"ThroughJoin", top(errors.Join(leaf(), New("validate", "email is empty", slog.String("field", "email"))))},
+		{"ThroughErrorfThenJoin", top(fmt.Errorf("query layer: %w", errors.Join(leaf(), ErrConnect)))},
+		{"ThroughOpaqueType", top(&opaqueWrapper{msg: "repo", err: leaf()})},
+		{"StructuredNotAtTop", fmt.Errorf("boundary: %w", top(leaf()))},
+	}
+}
+
+// logTarget is what a caller hands to slog. A StructuredError goes in directly.
+// Anything else has to go through the rendering serrors applies to a cause,
+// because the package exports no entry point for an error it does not own.
+func logTarget(err error) any {
+	if se, ok := err.(*StructuredError); ok {
+		return se
+	}
+	return causeValue(err, maxChainDepth)
+}
+
+func TestChainShapesRecord(t *testing.T) {
+	for _, shape := range chainShapes() {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Logf("record: %s", logJSON(t, "boom", logTarget(shape.err)))
+			t.Logf(" Attrs: %v", Attrs(shape.err))
+		})
+	}
+}
+
+// recordLayers reduces a record to the multiset of key=value pairs describing
+// the layers it found: every field, op and via, at every depth.
+//
+// Terminal messages are left out, because they are what an error at the bottom
+// of a branch says rather than context a layer added, and Attrs reports nothing
+// for an error that is not a StructuredError. Those are the string under
+// "cause", and the string under the index of a joined branch that held no
+// structure. A nested object under either key is a layer and is recursed into.
+func recordLayers(t *testing.T, v any) []string {
+	t.Helper()
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for k, vv := range obj {
+		if _, nested := vv.(map[string]any); nested {
+			out = append(out, recordLayers(t, vv)...)
+			continue
+		}
+		if k == Cause.String() || isIndexKey(k) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s=%v", k, vv))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isIndexKey reports whether k is a joined error's positional key.
+func isIndexKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	return strings.TrimLeft(k, "0123456789") == ""
+}
+
+// attrLayers reduces Attrs output the same way, undoing the suffix that keeps
+// one layer's reserved key from colliding with the next layer's.
+func attrLayers(t *testing.T, attrs []slog.Attr) []string {
+	t.Helper()
+	out := make([]string, 0, len(attrs))
+	for _, a := range attrs {
+		key := strings.TrimRight(a.Key, "0123456789")
+		if !reservedKeys[key] {
+			key = a.Key
+		}
+		out = append(out, fmt.Sprintf("%s=%v", key, a.Value))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestChainShapesAgree is the acceptance criterion: whatever the shape of the
+// chain, the record and Attrs must report the same layers. It is what stops the
+// two accessors drifting apart again.
+func TestChainShapesAgree(t *testing.T) {
+	for _, shape := range chainShapes() {
+		t.Run(shape.name, func(t *testing.T) {
+			rec := logMap(t, "boom", logTarget(shape.err))
+			fromRecord := recordLayers(t, rec["error"])
+			fromAttrs := attrLayers(t, Attrs(shape.err))
+
+			if !reflect.DeepEqual(fromRecord, fromAttrs) {
+				t.Errorf("record and Attrs disagree\n record: %v\n  Attrs: %v", fromRecord, fromAttrs)
+			}
+			if len(fromRecord) == 0 {
+				t.Error("no layers found at all; the comparison proves nothing")
+			}
+			t.Logf("layers: %v", fromRecord)
+		})
+	}
+}
+
+func TestAttrsThroughErrorf(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	middle := fmt.Errorf("query layer: %w", inner)
+	outer := Wrap("getUserProfile", middle, slog.String("component", "user-service"))
+
+	got := Attrs(outer)
+	want := []slog.Attr{
+		slog.String("component", "user-service"),
+		slog.String("op", "getUserProfile"),
+		slog.String("via", "query layer"),
+		slog.Int("user_id", 42),
+		slog.String("op2", "readUserFromDB"),
+	}
+	if !attrsEqual(got, want) {
+		t.Errorf("Attrs():\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestViaStackedWrappers(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+	outer := Wrap("getUserProfile", fmt.Errorf("repo: %w", fmt.Errorf("query layer: %w", inner)))
+
+	raw := logJSON(t, "boom", outer)
+	t.Logf("record: %s", raw)
+
+	errObj := logMap(t, "boom", outer)["error"].(map[string]any)
+	cause := errObj["cause"].(map[string]any)
+	if got, want := cause["via"], "repo: query layer"; got != want {
+		t.Errorf("via: got %#v, want %q", got, want)
+	}
+	for k, n := range keyCounts(t, raw, "error") {
+		if n != 1 {
+			t.Errorf("key %q occurs %d times, want 1", k, n)
+		}
+	}
+}
+
+func TestViaSuffixFormat(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows)
+	outer := Wrap("getUserProfile", fmt.Errorf("%w: while loading the profile", inner))
+
+	cause := logMap(t, "boom", outer)["error"].(map[string]any)["cause"].(map[string]any)
+	if got, want := cause["via"], "while loading the profile"; got != want {
+		t.Errorf("via: got %#v, want %q", got, want)
+	}
+}
+
+// A wrapper that adds no text of its own, and one whose message does not
+// contain its child's, both keep their full message rather than losing it.
+func TestViaFallsBackToFullMessage(t *testing.T) {
+	inner := Wrap("readUserFromDB", sql.ErrNoRows)
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		// Removing the child's message leaves nothing, so the whole message stays.
+		{"NoTextOfItsOwn", fmt.Errorf("%w", inner), "readUserFromDB: sql: no rows in result set"},
+		// The child's message is nowhere in the parent's, so there is nothing
+		// to cut out and the whole message stays.
+		{"ChildMessageAbsent", &rewritingWrapper{err: inner}, "rewritten"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			outer := Wrap("getUserProfile", test.err)
+			cause := logMap(t, "boom", outer)["error"].(map[string]any)["cause"].(map[string]any)
+			if got := cause["via"]; got != test.want {
+				t.Errorf("via: got %#v, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+type rewritingWrapper struct{ err error }
+
+func (r *rewritingWrapper) Error() string { return "rewritten" }
+func (r *rewritingWrapper) Unwrap() error { return r.err }
+
+// An opaque wrapper with nothing structured below it contributes no via: the
+// tail is just a message, and is rendered as the string it always was.
+func TestNoViaWithoutStructureBelow(t *testing.T) {
+	outer := Wrap("getUserProfile", fmt.Errorf("query layer: %w", sql.ErrNoRows))
+
+	errObj := logMap(t, "boom", outer)["error"].(map[string]any)
+	want := map[string]any{
+		"op":    "getUserProfile",
+		"cause": "query layer: sql: no rows in result set",
+	}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+	if got := Attrs(outer); len(got) != 1 || got[0].Key != "op" {
+		t.Errorf("Attrs(): got %v, want just the op", got)
+	}
+}
+
+func TestViaReservedKeyCollision(t *testing.T) {
+	err := Wrap("getUserProfile", sql.ErrNoRows, slog.String("via", "caller-supplied"))
+
+	raw := logJSON(t, "boom", err)
+	t.Logf("record: %s", raw)
+
+	errObj := logMap(t, "boom", err)["error"].(map[string]any)
+	want := map[string]any{
+		"field_via": "caller-supplied",
+		"op":        "getUserProfile",
+		"cause":     "sql: no rows in result set",
+	}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+}
+
+// A cyclic chain used to exhaust the stack in LogValue and run forever in
+// Attrs. Both must now terminate with the structure gathered before the limit.
+// Neither may call Error(), which still recurses on a cycle.
+func TestCyclicChainTerminates(t *testing.T) {
+	cycle := func() *StructuredError {
+		a := Wrap("a", nil, slog.Int("depth", 1))
+		b := Wrap("b", a, slog.Int("depth", 2))
+		a.Err = b
+		return a
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		rec := logMap(t, "cycle", cycle())
+		if !strings.Contains(fmt.Sprint(rec), truncated) {
+			t.Errorf("record does not report truncation: %v", rec)
+		}
+
+		attrs := Attrs(cycle())
+		if len(attrs) == 0 {
+			t.Error("Attrs returned nothing")
+		}
+		if len(attrs) > 4*maxChainDepth {
+			t.Errorf("Attrs returned %d attrs, want a bounded number", len(attrs))
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("cyclic chain did not terminate")
+	}
 }

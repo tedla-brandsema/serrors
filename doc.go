@@ -40,10 +40,19 @@
 // Building the context costs nothing when the record is dropped: slog resolves
 // a LogValuer only for records the handler accepts.
 //
-// The keys the package emits itself, "op" and "cause", are reserved. A caller
-// attribute using one of them is re-keyed rather than dropped; see
-// [StructuredError.LogValue]. [Attrs] returns the same context as data, for
-// callers that need it somewhere other than a log record.
+// A chain rarely consists of one kind of error. Layers wrapped with fmt.Errorf
+// and %w keep their structure: the package descends through wrappers it does
+// not recognise until it reaches one it can render, so a structured layer is
+// never hidden by an ordinary one above it. The text such a wrapper adds is
+// kept too, under "via":
+//
+//	middle := fmt.Errorf("query layer: %w", inner)
+//	{"error":{"component":"user-service","op":"getUserProfile","cause":{"via":"query layer","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
+//
+// The keys the package emits itself, "op", "cause" and "via", are reserved. A
+// caller attribute using one of them is re-keyed rather than dropped; see
+// [StructuredError.LogValue]. [Attrs] returns the same layers as data, for
+// callers that need them somewhere other than a log record.
 //
 // StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
 // [errors.Unwrap] work as expected, including through [errors.Join].

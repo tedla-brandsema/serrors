@@ -65,10 +65,28 @@ for _, a := range serrors.Attrs(err) {
 
 Outermost first, depth first, through `errors.Join` branches too.
 
+## Mixed chains
+
+Real chains are not wrapped with one library. A layer wrapped with `fmt.Errorf`
+and `%w` does not hide the structure beneath it:
+
+```go
+inner  := serrors.Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
+middle := fmt.Errorf("query layer: %w", inner)
+outer  := serrors.Wrap("getUserProfile", middle, slog.String("component", "user-service"))
+```
+
+```json
+{"error":{"component":"user-service","op":"getUserProfile","cause":{"via":"query layer","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
+```
+
+`user_id` survives, and the text the middle layer added is kept under `via`.
+This works for any error type that wraps opaquely, not just `fmt.Errorf`.
+
 ## Collision policy
 
-`op` and `cause` are reserved. A caller attribute using one of them is not
-dropped and does not produce a duplicate JSON key — it is re-keyed:
+`op`, `cause` and `via` are reserved. A caller attribute using one of them is
+not dropped and does not produce a duplicate JSON key. It is re-keyed:
 
 ```go
 serrors.Wrap("getUserProfile", sql.ErrNoRows, slog.String("op", "caller-supplied"))
