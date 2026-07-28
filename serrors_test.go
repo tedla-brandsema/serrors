@@ -254,10 +254,7 @@ func TestLogValueNotCalledBelowLevel(t *testing.T) {
 	}
 }
 
-// TestCharacterisation_ReservedKeyCollision records current, defective
-// behaviour that later work will change: a caller field whose key collides
-// with a reserved key produces a JSON object with duplicate keys.
-func TestCharacterisation_ReservedKeyCollision(t *testing.T) {
+func TestReservedKeyCollision(t *testing.T) {
 	err := New("getUserProfile", "", sql.ErrNoRows,
 		slog.String("op", "caller-supplied"),
 		slog.String("cause", "caller-supplied"),
@@ -266,10 +263,73 @@ func TestCharacterisation_ReservedKeyCollision(t *testing.T) {
 	raw := logJSON(t, err.Error(), err)
 	t.Logf("record: %s", raw)
 
-	counts := keyCounts(t, raw, "error")
-	for _, k := range []string{"op", "cause"} {
-		if counts[k] != 2 {
-			t.Errorf("key %q: got %d occurrences, want 2", k, counts[k])
+	rec := logMap(t, err.Error(), err)
+	want := map[string]any{
+		"level": "ERROR",
+		"msg":   "getUserProfile: sql: no rows in result set",
+		"error": map[string]any{
+			"field_op":    "caller-supplied",
+			"field_cause": "caller-supplied",
+			"op":          "getUserProfile",
+			"cause":       "sql: no rows in result set",
+		},
+	}
+	if !reflect.DeepEqual(rec, want) {
+		t.Errorf("record:\n got %#v\nwant %#v", rec, want)
+	}
+
+	for k, n := range keyCounts(t, raw, "error") {
+		if n != 1 {
+			t.Errorf("key %q occurs %d times, want 1", k, n)
+		}
+	}
+}
+
+func TestReservedKeyCollisionPrefixTaken(t *testing.T) {
+	err := New("getUserProfile", "", sql.ErrNoRows,
+		slog.String("op", "caller-supplied"),
+		slog.String("field_op", "also-caller-supplied"),
+	)
+
+	raw := logJSON(t, err.Error(), err)
+	t.Logf("record: %s", raw)
+
+	errObj := logMap(t, err.Error(), err)["error"].(map[string]any)
+	want := map[string]any{
+		"field_op2": "caller-supplied",
+		"field_op":  "also-caller-supplied",
+		"op":        "getUserProfile",
+		"cause":     "sql: no rows in result set",
+	}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+}
+
+func TestCallerDuplicateKeyLastWins(t *testing.T) {
+	err := New("getUserProfile", "", sql.ErrNoRows,
+		slog.Int("attempt", 1),
+		slog.String("region", "eu-west-1"),
+		slog.Int("attempt", 3),
+	)
+
+	raw := logJSON(t, err.Error(), err)
+	t.Logf("record: %s", raw)
+
+	errObj := logMap(t, err.Error(), err)["error"].(map[string]any)
+	want := map[string]any{
+		"attempt": float64(3),
+		"region":  "eu-west-1",
+		"op":      "getUserProfile",
+		"cause":   "sql: no rows in result set",
+	}
+	if !reflect.DeepEqual(errObj, want) {
+		t.Errorf("error:\n got %#v\nwant %#v", errObj, want)
+	}
+
+	for k, n := range keyCounts(t, raw, "error") {
+		if n != 1 {
+			t.Errorf("key %q occurs %d times, want 1", k, n)
 		}
 	}
 }

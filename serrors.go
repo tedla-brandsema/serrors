@@ -26,6 +26,19 @@ func (e ErrAttr) String() string {
 	return errAttrStrings[e]
 }
 
+// reservedKeys is the set of attribute keys the package emits itself. It is
+// derived from errAttrStrings so the reserved set has one definition.
+var reservedKeys = func() map[string]bool {
+	m := make(map[string]bool, len(errAttrStrings))
+	for _, s := range errAttrStrings {
+		m[s] = true
+	}
+	return m
+}()
+
+// fieldPrefix is prepended to a caller attribute whose key is reserved.
+const fieldPrefix = "field_"
+
 // StructuredError represents a structured, optionally correlated error.
 type StructuredError struct {
 	Msg    string
@@ -45,9 +58,47 @@ func (e *StructuredError) Unwrap() error {
 	return e.Err
 }
 
+// fields applies the collision policy to the caller-supplied attributes.
+//
+// The keys the package emits itself ("op", "cause") always win, but a
+// colliding caller attribute is never dropped: it is re-keyed to "field_"+key,
+// and if that is taken as well an incrementing suffix is appended
+// ("field_op2", "field_op3", ...).
+//
+// Two caller attributes with the same key do not both appear: the last value
+// wins, at the position of the first.
+func (e *StructuredError) fields() []slog.Attr {
+	out := make([]slog.Attr, 0, len(e.Fields))
+	at := make(map[string]int, len(e.Fields))
+	for _, a := range e.Fields {
+		if i, ok := at[a.Key]; ok {
+			out[i] = a
+			continue
+		}
+		at[a.Key] = len(out)
+		out = append(out, a)
+	}
+
+	for i, a := range out {
+		if !reservedKeys[a.Key] {
+			continue
+		}
+		key := fieldPrefix + a.Key
+		for n := 2; ; n++ {
+			if _, taken := at[key]; !taken {
+				break
+			}
+			key = fmt.Sprintf("%s%s%d", fieldPrefix, a.Key, n)
+		}
+		delete(at, a.Key)
+		at[key] = i
+		out[i].Key = key
+	}
+	return out
+}
+
 func (e *StructuredError) LogValue() slog.Value {
-	attrs := make([]slog.Attr, 0)
-	attrs = append(attrs, e.Fields...)
+	attrs := e.fields()
 	attrs = append(attrs, slog.String(Operation.String(), e.Op))
 
 	if e.Err != nil {
