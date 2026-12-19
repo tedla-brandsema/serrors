@@ -1,22 +1,37 @@
-# Examples
+# serrors examples
 
-Five programs, each self-contained and runnable. Each program has an exact output
-test next to `main.go`. The [documentation tests](../docs/docs_test.go)
-also compare the blocks below with the programs. Run `go test ./...` from
-the repository root to check both.
+Each folder contains a standalone Go program. From a checkout, open
+a terminal in the repository root, where `go.mod` and `examples` appear
+together. Use Go 1.21 or newer. The commands below run the local source.
+If you're starting without a checkout, use the [Quickstart](../docs/learn.md)
+or a [cookbook recipe](../docs/cookbook.md#find-an-example).
 
-Each example duplicates its own handler setup rather than sharing a helper, so
-any one of these files can be lifted whole into another program.
+The [documentation tests](../docs/docs_test.go) compare these exact
+outputs with the programs before updating the guides. Run `go test ./...`
+from the repository root to verify them.
+
+## importrow
+
+The [Quickstart](../docs/learn.md) prints a missing product code error,
+checks its original cause and writes the row number as a JSON number.
+
+```sh
+go run ./examples/importrow
+```
+
+```text
+checkRow: missing product code
+matches missing code: true
+{"level":"ERROR","msg":"import stopped","error":{"row":17,"op":"checkRow","cause":"missing product code"}}
+```
 
 ## layers
 
-The case the package is for. A repository knows the `user_id`, an HTTP handler
-three layers up decides to log, and nothing in between formats it into a
-sentence. The middle layer wraps with `fmt.Errorf`, because real chains have
-one of those, which shows both the `via` key and that a foreign wrapper no
-longer collapses everything beneath it.
+[Follow a failed lookup](../docs/cookbook.md#keep-context-across-packages)
+through three functions. A standard `%w` wrapper preserves the cause and
+contributes the text under `via`.
 
-```
+```sh
 go run ./examples/layers
 ```
 
@@ -26,67 +41,75 @@ go run ./examples/layers
 
 ## validation
 
-Lateral errors. Every field that failed validation is reported, each with the
-context that belongs to it, combined with `errors.Join` and wrapped once with
-the operation. Each branch sits under its own index rather than overwriting its
-siblings, and each is still individually answerable with `errors.Is`.
+[Report three form errors](../docs/cookbook.md#report-independent-failures)
+with separate field names. The second record checks that `errors.Is`
+can still match each cause.
 
-```
+```sh
 go run ./examples/validation
 ```
 
-```json
+```text
 {"level":"ERROR","msg":"validation failed","error":{"form":"signup","op":"createAccount","cause":{"0":{"field":"email","op":"checkEmail","cause":"not an address"},"1":{"field":"name","op":"checkName","cause":"must not be empty"},"2":{"field":"age","submitted":12,"op":"checkAge","cause":"must be 18 or older"}}}}
 {"level":"INFO","msg":"checks","email_rejected":true,"name_rejected":true,"age_rejected":true}
 ```
 
 ## controlflow
 
-Structure and control flow at once. `errors.Is` finds a sentinel through the
-wrapping and retries a transient failure, `errors.As` pulls out the
-`*StructuredError` so its `Op` maps to a status code, and the fields ride along
-into the record. Adding structure cost nothing the standard library gave you,
-which is what separates this from hanging a map off an error.
+[Decide whether to retry](../docs/cookbook.md#decide-whether-to-retry)
+using `errors.Is`. The sample handler then uses `errors.As` to look up
+an HTTP status for the final operation.
 
-```
+```sh
 go run ./examples/controlflow
 ```
 
-```json
+```text
 {"level":"WARN","msg":"retrying","error":{"user_id":42,"attempt":1,"op":"findUser","cause":"database unavailable"}}
 {"level":"ERROR","msg":"request failed","status":404,"error":{"user_id":42,"attempt":2,"op":"findUser","cause":"sql: no rows in result set"}}
 HTTP 404 Not Found
 ```
 
+## recovery
+
+[Name two failures in one record](../docs/cookbook.md#name-two-failures-in-one-record)
+and check both underlying causes through `errors.Join`.
+
+```sh
+go run ./examples/recovery
+```
+
+```text
+{"level":"ERROR","msg":"save failed","write":{"op":"save","cause":"write rejected"},"rollback":{"op":"undo","cause":"connection lost"}}
+write failed: true
+connection lost: true
+```
+
 ## redaction
 
-The same failure built twice, and one handler that hashes anything keyed
-`email` for every record in the process. It works on the second and cannot work
-on the first: a value formatted into a message has no key left to match, so
-nothing downstream can find it again without guessing at its shape.
+[Redact a field](../docs/cookbook.md#redact-a-field-in-a-log) in the
+handler. Only the second record gives the handler an `email` key.
 
-```
+```sh
 go run ./examples/redaction
 ```
 
-```json
+```text
 {"level":"ERROR","msg":"signup failed","built_with":"fmt.Errorf","error":"createAccount: address ada@example.com already registered"}
 {"level":"ERROR","msg":"signup failed","built_with":"serrors","error":{"email":"sha256:b5fc85e5","op":"createAccount","cause":"address already registered"}}
 ```
 
 ## attrs
 
-The [attrs program](attrs/main.go) renders one error for three consumers.
-The log uses `Value`. A tracing span receives the dotted paths from `Attrs`.
-The response allows only two known path and operation name pairs. A nested
-field called `internal.op` or an unexpected operation at `cause.op` stays
-out of the response. The [filter test](attrs/main_test.go) checks both cases.
+[Compare a log, a span and a response](../docs/cookbook.md#limit-a-public-response).
+The [filter test](attrs/main_test.go) checks that unexpected paths and
+operation names stay out of the response.
 
-```
+```sh
 go run ./examples/attrs
 ```
 
-```
+```text
 {"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"findUser","cause":"sql: no rows in result set"}}}
 span GET /users/42
   component=user-service

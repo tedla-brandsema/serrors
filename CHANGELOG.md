@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Added guided documentation, diagrams and CI checks for the programs and their published output.
+- Added a [Quickstart](docs/learn.md) for identifying an import failure
+  and six [cookbook recipes](docs/cookbook.md), including a failed write
+  and rollback. Documentation tests check the programs, published output,
+  recipe numbering and example download links.
 - Restricted the profile response example to approved paths and operation names.
 - Clarified when rendering runs and where cycle and collision handling stop.
 

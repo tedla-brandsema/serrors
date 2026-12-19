@@ -1,180 +1,123 @@
 # serrors
 
-Errors that carry structured context, for `log/slog`.
+Return Go errors with the context needed to investigate them. Attach
+typed fields where a failure happens, then decide higher up whether
+to retry, log the failure or pass selected details to another system.
 
-[Overview](docs/index.md) · [Learn](docs/learn.md) · [Reference](docs/reference.md) · [Cookbook](docs/cookbook.md) · [Architecture](docs/architecture.md)
+[Overview](docs/index.md) · [Quickstart](docs/learn.md) · [Architecture](docs/architecture.md) · [Cookbook](docs/cookbook.md) · [API reference](docs/reference.md)
 
-Two layers of wrapping produce one log record.
-
-```json
-{"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
-```
-
-`user_id` was known in the database layer. The decision to log was taken at the
-boundary. Nothing in between formatted it into a sentence.
-
-For the reasoning behind the package, read Tedla Brandsema’s
-[Structured Errors in Go](https://tedla.dev/writing/articles/structured-errors-in-go.html).
-The article sketches an earlier type with a `Msg` field. For v0.2.0 use
-[Wrap](#use) with an operation and a cause.
+A log handler can remove an email address by key or preserve a row
+number as an integer. The caller can still recognise the original
+cause with `errors.Is`. The code that discovered the failure doesn't
+need a logger.
 
 ## Install
 
-```
+With Go 1.21 or newer, run this command in the folder containing your
+program's `go.mod`.
+
+```sh
 go get github.com/tedla-brandsema/serrors@v0.2.0
 ```
 
-Requires Go 1.21 or later. Uses only the standard library.
-[Release history](CHANGELOG.md) · [Known limitations](KNOWN.md)
-
-Run `go run ./examples/layers` from a checkout for a [complete program](docs/learn.md).
-The snippets below illustrate individual operations.
+Starting from an empty folder? [Follow the Quickstart](docs/learn.md).
+The library depends only on the standard library.
 
 ## Use
 
-One constructor. `Wrap` takes an operation name, the error underneath, and any
-number of `slog.Attr`. Every error wraps something; where there is nothing to
-wrap, name the failure with `errors.New` so callers can still match it.
+Consider a product import. A missing product code stops the import.
+Every affected row has the same underlying problem, but the person
+correcting the input needs to know which row to fix.
 
+This fragment uses `errors`, `log/slog` and
+`github.com/tedla-brandsema/serrors`. The [complete program](docs/learn.md#run-the-example)
+includes the caller and logger setup.
+
+<!-- check-row -->
 ```go
-func readUserFromDB(ctx context.Context, id int) (*User, error) {
-	if err := row.Scan(&u.Name); err != nil {
-		return nil, serrors.Wrap("readUserFromDB", err, slog.Int("user_id", id))
-	}
-	return &u, nil
-}
+var errMissingCode = errors.New("missing product code")
 
-var errMissingFile = errors.New("missing file")
-
-func loadConfig(path string) (*Config, error) {
-	if !exists(path) {
-		return nil, serrors.Wrap("loadConfig", errMissingFile, slog.String("path", path))
+func checkRow(row int, code string) error {
+	if code == "" {
+		return serrors.Wrap("checkRow", errMissingCode, slog.Int("row", row))
 	}
-	...
+	return nil
 }
 ```
+<!-- end -->
 
-At the boundary:
+The caller can log `err` directly when its outer type is
+`*serrors.StructuredError`. The example uses a JSON handler with
+timestamps omitted. Run `go run ./examples/importrow` from the repository
+root to see the result.
+
+<!-- import-result -->
+```text
+checkRow: missing product code
+matches missing code: true
+{"level":"ERROR","msg":"import stopped","error":{"row":17,"op":"checkRow","cause":"missing product code"}}
+```
+<!-- end -->
+
+The row number stays out of the text while remaining a number in the
+log. Call `Wrap` only when a failure occurred. It always returns a
+non-nil error, even with a nil cause.
+
+## Getting the context back as data
+
+Use `serrors.Attrs(err)` to get the fields as an ordered slice of
+`slog.Attr` values. Groups become dotted paths. The returned fields
+haven't passed through your logging handler. Choose what to share
+[separately for each destination](docs/cookbook.md#limit-a-public-response).
+
+## Mixed chains
+
+An ordinary `fmt.Errorf` wrapper with `%w` preserves the cause. The
+outer wrapper might expose only text to a logger. Use `Value` when
+you don't control the outermost error type.
 
 ```go
 logger.Error("request failed", slog.Any("error", serrors.Value(err)))
 ```
 
-`Value` renders any error, whatever its outermost layer is. See
-[Mixed chains](#mixed-chains) for why that matters and what happens without it.
-
-Only wrap failures. `Wrap` always returns a non-nil error, even with a nil cause.
-`Error()` reads `"op: cause"`, or the operation alone when there is no cause.
-
-Passing a structured error directly lets slog defer rendering for disabled
-records. An explicit `Value(err)` runs before the logger checks the level.
-See [evaluation time](docs/reference.md#evaluation-time).
-
-## Getting the context back as data
-
-`Attrs` returns the log record's error group, flattened, with keys joined along
-the path by `.`:
-
-```go
-for _, a := range serrors.Attrs(err) {
-	fmt.Printf("%s=%v\n", a.Key, a.Value)
-}
-// component=user-service
-// op=getUserProfile
-// cause.user_id=42
-// cause.op=readUserFromDB
-// cause.cause=sql: no rows in result set
-```
-
-`Attrs` calls `Value` and walks its result before any handler filtering.
-Use a separate policy for [each destination](docs/cookbook.md#limit-a-public-response). Joined branches are told apart by index, which is what keeps siblings
-carrying the same field key from being confused with one another:
-
-```
-form=signup
-op=validateUser
-cause.0.field=email  cause.0.op=checkEmail  cause.0.cause=not an address
-cause.1.field=name   cause.1.op=checkName   cause.1.cause=empty
-```
-
-## Mixed chains
-
-Real chains are not wrapped with one library. A layer wrapped with `fmt.Errorf`
-and `%w` does not hide the structure beneath it:
-
-```go
-inner  := serrors.Wrap("readUserFromDB", sql.ErrNoRows, slog.Int("user_id", 42))
-middle := fmt.Errorf("query layer: %w", inner)
-outer  := serrors.Wrap("getUserProfile", middle, slog.String("component", "user-service"))
-```
-
-```json
-{"error":{"component":"user-service","op":"getUserProfile","cause":{"via":"query layer","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
-```
-
-`user_id` survives, and the text the middle layer added is kept under `via`.
-This works for any error type that wraps opaquely, not just `fmt.Errorf`.
-
-This is why the boundary above uses `Value`. With `fmt.Errorf`
-as the outer wrapper, the JSON handler sees an ordinary error and records
-only its message.
-
-```go
-err := fmt.Errorf("boundary: %w", inner)
-
-logger.Error("request failed", slog.Any("error", err))                  // message only
-logger.Error("request failed", slog.Any("error", serrors.Value(err)))   // structured
-```
-
-```json
-{"error":"boundary: readUserFromDB: sql: no rows in result set"}
-{"error":{"via":"boundary","user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}
-```
+[Follow a failed lookup](docs/cookbook.md#keep-context-across-packages)
+to see the wrapper's text under `via` and the user ID under the
+operation that supplied it. Check [evaluation time](docs/reference.md#evaluation-time)
+when the log level may be disabled.
 
 ## Collision policy
 
-`op`, `cause` and `via` are reserved. A caller attribute using one of them is
-not dropped and does not produce a duplicate JSON key. It is re-keyed:
-
-```go
-serrors.Wrap("getUserProfile", sql.ErrNoRows, slog.String("op", "caller-supplied"))
-```
-
-```json
-{"error":{"field_op":"caller-supplied","op":"getUserProfile","cause":"sql: no rows in result set"}}
-```
-
-If `field_op` is taken as well, the next free `field_op2`, `field_op3` is used.
-Two caller attributes with the same key collapse to the last value.
-This rule applies within one layer. [Dotted paths may still coincide](docs/reference.md#key-collisions).
+The keys `op`, `cause` and `via` are reserved. A caller field named
+`op` becomes `field_op` when rendered. See [key collisions](docs/reference.md#key-collisions)
+for repeated names and ambiguous dotted paths.
 
 ## Interop
 
-`StructuredError` implements `Unwrap`, so the standard library works unchanged:
+Use `errors.Is` for a known cause and `errors.As` for the first matching
+type. To carry several independent causes, wrap the result of
+`errors.Join` after checking it for nil. The log shows each branch
+under its own index.
 
-```go
-errors.Is(err, sql.ErrNoRows)   // true through any number of layers
-
-var se *serrors.StructuredError
-errors.As(err, &se)             // the outermost layer
-```
-
-`errors.Join` is supported: joined children are rendered as a group keyed by
-index, and `Attrs` walks into them.
+For the design decisions behind the package, read Tedla Brandsema's
+[Structured Errors in Go](https://tedla.dev/writing/articles/structured-errors-in-go.html).
+The article sketches an earlier type with a `Msg` field. For the
+current API use `Wrap` with an operation and a cause.
 
 ## Examples
 
-Five runnable programs are in [examples/](examples), covering layered chains,
-lateral validation errors, `errors.Is` and `errors.As` interop, redacting a
-field that a formatted message could not have given up, and feeding `Attrs`
-into a span and a response body. Each one asserts its own output.
+The [examples index](examples/README.md) includes complete programs,
+checkout commands and exact output. The [cookbook](docs/cookbook.md)
+explains how to change the inputs and interpret the results.
 
 ## Development
 
-Run `go test -race -count=1 ./...` to check the library, programs and guides.
-After changing a program, review its expected output in the adjacent test and
-[examples index](examples/README.md). Run `go test ./docs -run TestLesson -update`
-to refresh the lesson from the layers program and its verified output.
+Run `go test -race -count=1 ./...` to check the library, programs and
+guides. After changing a program, review its tests and the expected
+output in the [examples index](examples/README.md). Run
+`go test ./docs -run TestLesson -update` to refresh the published blocks
+and cookbook numbering, then review the diff and rerun the tests.
+
+[Release history](CHANGELOG.md) · [Known limitations](KNOWN.md)
 
 ## Licence
 

@@ -1,10 +1,37 @@
 # serrors architecture
 
-serrors is one Go package. It separates collecting context from deciding
-what to emit. Each caller adds a layer to an ordinary error chain. A
-consumer can inspect that chain, render it for `log/slog` or extract
-its fields without logging anything. The application owns the logger,
-the decision to retry and the policy for publishing data.
+serrors keeps the original Go error and its context together. A caller
+can inspect the cause, write a structured log or extract fields for a
+different destination.
+
+## Introduction
+
+A function that checks an import row needs to report what went wrong.
+It shouldn't have to know how the entire import will be handled.
+One caller may stop at the first error. Another may collect rejected
+rows and send a single report.
+
+The package separates those choices by carrying data on the error
+until the caller needs it. Constructing the error does no logging.
+The representation a caller asks for determines which data it sees.
+
+## Follow one rejected row
+
+In the [Quickstart](learn.md), row 17 has no product code.
+
+1. `checkRow` calls `Wrap` with the operation name, the missing-code
+   sentinel and an integer attribute named `row`. The result holds
+   all three values.
+2. Printing the error calls `Error`. The message names the operation
+   and cause. The row number is still on the error.
+3. `errors.Is` follows `Unwrap` to the original sentinel. It can
+   recognise the failure on row 17 or row 23 with the same check.
+4. The caller passes the error to the logger. The JSON handler calls
+   `LogValue` to get a group and writes `row` as a number. The
+   handler's `ReplaceAttr` callback omits the timestamp.
+
+If the caller handles the failure without logging, the JSON record
+never needs to be built.
 
 ## One error, three contracts
 
@@ -46,7 +73,20 @@ the code that first attached a field.
 
 ## Rendering mixed chains
 
-`Value` accepts any error at the boundary. The internal `causeValue`
+The [profile lookup](cookbook.md#keep-context-across-packages) passes a
+structured error through `fmt.Errorf`. The function in the middle needs
+no dependency on serrors. Its choice of formatting verb matters to both
+the caller and the log.
+
+![With %w the original database error still matches and the numeric user ID survives. With %v only the message reaches the service.](assets/wrapping.svg)
+
+With `%w`, the service can still match `sql.ErrNoRows`. Rendering
+the error preserves `user_id` and adds the middle function's words
+under `via`. With `%v` there is no underlying error for the renderer
+to recover. The [comparison test](boundary_test.go) checks the fields
+and the sentinel match in both cases.
+
+`Value` accepts any error at the logging call. The internal `causeValue`
 function decides how to render each layer, in this order.
 
 1. For a structured layer, normalize its local field names, add `op` and
@@ -79,7 +119,7 @@ shows where the three outputs diverge.
 
 ## Where traversal stops
 
-A depth budget limits the package's own descent. It cannot interrupt a
+A depth budget limits how far the package follows causes. It cannot interrupt a
 foreign `Error` method that recurses inside an opaque wrapper. Direct
 `LogValue` and `Value` also enter the traversal at different points.
 Read the [known limitations](../KNOWN.md) before relying on behavior

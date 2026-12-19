@@ -1,54 +1,58 @@
 # serrors overview
 
-A database call knows which user it was looking for. A request handler
-knows whether the failure matters after retries. With serrors the database
-code can return the user ID as data and leave the logging decision to the
-handler. The error still participates in Go's standard error matching.
+serrors lets Go programs return the details of a failure as searchable
+fields. The caller can still recognise the original error and decide
+whether to log it.
+
+## Introduction
+
+The code closest to a failure often has the best information about
+what went wrong. It knows which item it was processing and which
+operation failed. The code that called it knows something different.
+It knows whether a retry worked, whether the failure was expected and
+whether anyone needs to hear about it.
+
+Logging at the point of failure can produce a record for a problem
+the program recovers from. Waiting until the outcome is known avoids
+that noise, but important details can be buried in the error message
+by the time it reaches the caller.
+
+serrors lets each function attach what it knows to the error it
+returns. A number stays a number as the error travels through
+the program. The caller can handle a known
+cause using Go's standard error matching and, when a failure needs
+attention, produce a single record with the context collected along
+the way.
 
 ## Why carry fields on an error?
 
-With `fmt.Errorf("findUser user_id=%d: %w", id, err)` the caller can
-still match the cause, but the ID is part of a string. Logging at the
-database call preserves the numeric field, but a successful retry may
-make that record unnecessary. Logging at every layer can turn one
-failure into several reports.
+A field has a name you can act on. You can search logs by a numeric
+identifier, remove an email address wherever that field occurs or
+send selected details to a tracing system. If the same information
+is embedded in prose, every consumer has to know how the message
+was worded.
 
-Carrying the ID as an attribute lets the handler decide once, with the
-outcome and the request context in hand. It can also [remove an email by
-key](cookbook.md#redact-a-field-in-a-log) before writing the record.
-That ability to apply one policy across call sites motivated the package.
-
-## Choose the representation
-
-| What do you need? | Use |
-| --- | --- |
-| Add context while returning an error | `Wrap` with an operation name, a cause and optional `slog.Attr` values |
-| Retry a known failure or find a typed error | `errors.Is` or `errors.As` on the original chain |
-| Read the failure as text | `Error()` for operation names and cause text |
-| Log an error that may contain several wrapper types | `Value` for a nested `slog.Value` |
-| Feed fields into a tracing span | `Attrs` for dotted paths and typed values |
-
-When an ordinary sentinel and `errors.Is` tell you everything you need,
-keep the sentinel. Add a layer where the caller has context worth carrying.
+You can apply one policy to the records that pass through a logging
+handler. Your application still chooses which values to collect and
+what each destination may receive. Returning a structured error
+doesn't write a log, start a trace or publish data to a client.
 
 ## When to adapt the design
 
-Use serrors if nested operations, causes and intermediary messages suit
-your consumers. If your application already has a required exception
-schema, start with the [three Go contracts](architecture.md#one-error-three-contracts)
-and implement the representation your handler needs. The author explains
-that trade-off in [Structured Errors in Go](https://tedla.dev/writing/articles/structured-errors-in-go.html).
+If callers only need to recognise a failure, an ordinary Go error
+may be enough. Use serrors when they also need data about that
+particular occurrence. The package keeps each operation's fields
+together and nests its cause underneath. If your organisation already
+requires a different layout, the same Go interfaces can support a
+representation tailored to your system.
 
-## Guides
+Tedla Brandsema explains the motivation and the trade-offs in
+[Structured Errors in Go](https://tedla.dev/writing/articles/structured-errors-in-go.html).
 
-- [Learn](learn.md) follows one lookup through three layers and checks the resulting record.
-- [Reference](reference.md) covers the public API, key collisions, join behavior and limits.
-- [Cookbook](cookbook.md) covers retry decisions, validation, redaction and public responses.
-- [Architecture](architecture.md) explains how the error chain becomes a group and a list of paths.
+## Where to go next
 
-## Versions
-
-[Install v0.2.0](../README.md#install) with Go 1.21 or later.
-[Release history](../CHANGELOG.md) distinguishes the tagged library from
-changes to these examples. [Behaviour before v0.2](behaviour-before.md)
-records the old failure cases. Its `New` calls belong to that historical API.
+- [Quickstart](learn.md) shows how to identify a rejected row in an import while keeping the cause available to the caller.
+- [Architecture](architecture.md) follows an error from the function that creates it to the code that decides what to emit.
+- [Cookbook](cookbook.md) covers retries, multiple failures, redaction and public responses.
+- [API reference](reference.md) explains what each call returns, how the fields are named and where information can be lost.
+- [Behaviour before v0.2](behaviour-before.md) helps you recognise records written by the earlier API.

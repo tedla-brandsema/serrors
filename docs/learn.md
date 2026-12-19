@@ -1,75 +1,190 @@
-# Follow a failed lookup
+# Quickstart
 
-Start with [the layers program](../examples/layers/main.go). Run
-`go run ./examples/layers` from the repository root. The program simulates
-a missing row, so it needs neither a database nor an HTTP server.
+Find the row that stopped a product import while keeping the original
+Go error available to the code that handles the failure.
+
+## Introduction
+
+A supplier sends a list of products. Every row needs a product code
+so the importer knows which item to update. Row 17 has an empty code.
+The importer stops rather than risk changing the wrong item.
+
+The person correcting the list needs the row number. The program
+needs to recognise a missing code even if the row number changes.
+You could put the number in a message, but then a tool looking for
+failures on that row would have to extract it from the text.
+
+Here the function that checks a row attaches its number to the error
+as an integer. The caller can still recognise the cause and decide
+when to log it. You'll see the same failure as a short message, a
+test for the cause and a JSON record.
+
+### Prerequisites
+
+You'll need a plain-text editor, [Go 1.21 or newer](https://go.dev/doc/install)
+and internet access to download the library. It helps to know how
+Go functions return errors. The example runs locally on Windows,
+macOS and Linux. It supplies one row in memory and prints to the
+terminal. You don't need a spreadsheet, database or logging service.
+
+#### Prepare a working folder
+
+1. Create an empty folder called `serrors-demo` in your file manager.
+   For a cookbook recipe, use a fresh folder for that recipe instead.
+2. Open a terminal in the folder.
+
+   - **Windows**. Open the folder in File Explorer. Click the address
+     bar, type `powershell` and press Enter.
+   - **macOS**. Press Command-Space, type `Terminal` and press Return.
+     Type `cd` and a space, drag the folder from Finder into Terminal
+     and press Return.
+   - **Linux**. Right-click the background of the folder and choose
+     **Open in Terminal**. If that option is missing, open Terminal,
+     type `cd` and a space, drag the folder into Terminal and press Enter.
+
+3. Run each line below in that terminal.
+
+```sh
+pwd
+ls
+go version
+```
+
+Check that `pwd` ends in your new folder's name and `ls` shows no
+files. If you're in an existing project, open the new folder again
+before continuing. If `go` is missing or the version is older than
+`go1.21`, [install Go](https://go.dev/doc/install), reopen the terminal
+in this folder and repeat the checks.
+
+#### Add serrors to your program
+
+Create a Go module to record the dependency, then add the published library.
+
+```sh
+go mod init example.com/serrors-demo
+go get github.com/tedla-brandsema/serrors@v0.2.0
+ls
+```
+
+Check for `go.mod` and `go.sum`. If the download fails, check your
+connection and repeat the `go get` command. If you came from a
+[cookbook recipe](cookbook.md#find-an-example), return to it now.
 
 ## Keep the context where it is known
 
-The repository knows the user ID. It attaches that integer to the error.
-The middle layer uses ordinary Go wrapping. The service adds the component
-name without unpacking the database error.
+`errMissingCode` is a **sentinel**, an error value the caller can
+recognise with `errors.Is`. Every row with a missing code has that
+same cause. What varies is the row number.
 
-<!-- layers -->
+`serrors.Wrap` adds the operation name `checkRow` and the number
+from `slog.Int`. It returns an error without logging anything.
+`checkRow` only calls it on failure because wrapping even a nil
+cause creates a non-nil error.
+
+## Run the example
+
+**Step 1.** Copy the complete program below into a plain-text editor
+and save it as `main.go` beside `go.mod`. The logger uses Go's
+standard `log/slog` package. The `ReplaceAttr` function removes the
+timestamp so you can compare your output exactly.
+
+<!-- importrow -->
 ```go
-// findUser is the repository. It knows which user was asked for, and that is
-// the only place in the program that knows it.
-func findUser(id int) error {
-	// Pretend this came back from db.QueryRow(...).Scan(...).
-	return serrors.Wrap("findUser", sql.ErrNoRows, slog.Int("user_id", id))
-}
+package main
 
-// loadProfile is a layer that predates serrors, or belongs to someone else.
-// It wraps with fmt.Errorf, which is what most Go code does.
-func loadProfile(id int) error {
-	if err := findUser(id); err != nil {
-		return fmt.Errorf("profile store: %w", err)
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+
+	"github.com/tedla-brandsema/serrors"
+)
+
+var errMissingCode = errors.New("missing product code")
+
+func checkRow(row int, code string) error {
+	if code == "" {
+		return serrors.Wrap("checkRow", errMissingCode, slog.Int("row", row))
 	}
 	return nil
 }
 
-// getUserProfile is the service layer. It adds what it knows, which is which
-// component this is, and nothing about the user.
-func getUserProfile(id int) error {
-	if err := loadProfile(id); err != nil {
-		return serrors.Wrap("getUserProfile", err, slog.String("component", "user-service"))
+func main() {
+	err := checkRow(17, "")
+	if err == nil {
+		fmt.Println("row accepted")
+		return
 	}
-	return nil
+
+	fmt.Println(err)
+	fmt.Println("matches missing code:", errors.Is(err, errMissingCode))
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{} // omit the timestamp for repeatable output
+			}
+			return a
+		},
+	}))
+	logger.Error("import stopped", slog.Any("error", err))
 }
 ```
 <!-- end -->
 
-Before looking at the output, predict where `user_id` and the words
-`profile store` will appear. The request handler knows the method and path.
-It logs those separately and passes `serrors.Value(err)` as the `error`
-attribute. The example removes timestamps to make the output repeatable.
+**Step 2.** In your terminal, check the filename and run the program.
+
+```sh
+ls
+go run main.go
+```
+
+If Go can't find the file, check `pwd` and `ls`. Make sure `main.go`
+is in the same folder as `go.mod`. If the editor added `.txt`, rename
+`main.go.txt` to `main.go` and repeat the command.
 
 ## Read the record
 
-<!-- record -->
-```json
-{"level":"ERROR","msg":"request failed","method":"GET","path":"/users/42","error":{"component":"user-service","op":"getUserProfile","cause":{"via":"profile store","user_id":42,"op":"findUser","cause":"sql: no rows in result set"}}}
+<!-- importrow-output -->
+```text
+checkRow: missing product code
+matches missing code: true
+{"level":"ERROR","msg":"import stopped","error":{"row":17,"op":"checkRow","cause":"missing product code"}}
 ```
 <!-- end -->
 
-| Path in the JSON record | Why it is there |
-| --- | --- |
-| `method` and `path` | The handler adds request context. |
-| `error.component` and `error.op` | The service names itself and the operation that failed. |
-| `error.cause.via` | The middle wrapper added `profile store` around its cause. |
-| `error.cause.user_id` | The repository supplied 42 as an integer. |
-| `error.cause.cause` | The database sentinel supplies the final message. |
+The program deliberately rejects a row. Seeing `ERROR` here means
+the exercise worked.
 
-`errors.Is(err, sql.ErrNoRows)` still succeeds. The record is one way
-to present the error. The caller can still branch on the original cause.
+1. `fmt.Println(err)` prints the operation and cause. The row number
+   stays out of the message.
+2. `true` means `errors.Is` found the original sentinel through the
+   wrapper. The caller can act on that cause without comparing strings.
+3. The last line is the only log record. Look for `"row":17` inside
+   `"error"`. The number has no quotation marks because it is still
+   an integer. The caller supplied the name `error` and the message
+   `import stopped`. Passing the error directly works because `Wrap`
+   returned a type that `slog` knows how to render.
+
+## Try changing the input
+
+Which lines should change if the same mistake occurs on another row?
+
+1. In `main.go`, change `checkRow(17, "")` to `checkRow(23, "")`.
+   Save and run `go run main.go` again. Only the JSON line changes.
+   It now contains `"row":23`. If you still see 17, check that you
+   saved the file in the folder shown by `pwd`.
+2. Supply a product code by changing the call to `checkRow(23, "P-100")`.
+   Save and run again. The only output is `row accepted`. The check
+   returned nil, so the caller had no failure to log.
+
+You can remove the demo folder when you're finished. Go keeps its
+downloaded modules for reuse.
 
 ## Try changing the wrapper
 
-In a scratch copy, change `%w` to `%v` in `loadProfile`. The message reads
-the same, but the wrapper now has no child to follow. The service still
-supplies its own fields. Its `cause` becomes a string, the numeric ID
-disappears and the sentinel no longer matches. The [comparison test](boundary_test.go)
-checks both paths with `go test ./docs -run TestWrappingVerb -v`.
-
-Next, [inspect joined failures](cookbook.md#report-independent-failures)
-or [trace the renderer](architecture.md).
+In this program the caller receives a structured error directly.
+In a larger program, another package may wrap it first.
+[Follow a failed lookup through three functions](cookbook.md#keep-context-across-packages)
+and change one formatting verb to see which details survive.

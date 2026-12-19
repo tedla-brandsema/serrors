@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 556" role="img" aria-labelledby="title description">
+  <title id="title">What survives a call to fmt.Errorf?</title>
+  <desc id="description">The same structured lookup failure passes through two versions of the profile store. Both yield the same error text. With percent w, the original error remains reachable, errors.Is matches and user_id remains numeric. With percent v the cause is just text.</desc>
+  <style>
+    text { font:18px sans-serif; fill:#183044; text-anchor:middle }
+    .label { font:bold 15px sans-serif; letter-spacing:1.3px; fill:#426073 }
+    .title { font:bold 26px sans-serif }
+    .code { font:bold 19px monospace }
+    .arrow { fill:none; stroke:#526d85; stroke-width:2.4; marker-end:url(#arrow) }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#526d85"/>
+    </marker>
+  </defs>
+  <rect width="640" height="556" rx="18" fill="#f3f6fa"/>
+  <text x="30" y="36" class="label" style="text-anchor:start">SERRORS  /  ERROR WRAPPING</text>
+  <text x="30" y="74" class="title" style="text-anchor:start">What survives a call to fmt.Errorf?</text>
+  <rect x="24" y="100" width="592" height="84" rx="12" fill="#16344a"/>
+  <text x="320" y="132" class="code" style="fill:white">findUser</text>
+  <text x="320" y="161" style="fill:white">user_id = 42  ·  sql.ErrNoRows</text>
+  <path class="arrow" d="M166 184V218"/>
+  <path class="arrow" d="M474 184V218"/>
+  <rect x="24" y="222" width="284" height="86" rx="12" fill="#fff" stroke="#90a6bb"/>
+  <rect x="332" y="222" width="284" height="86" rx="12" fill="#fff" stroke="#90a6bb"/>
+  <text x="166" y="252" class="label">WRAP THE ERROR</text>
+  <text x="474" y="252" class="label">FORMAT THE TEXT</text>
+  <text x="166" y="285" class="code">"profile store: %w"</text>
+  <text x="474" y="285" class="code">"profile store: %v"</text>
+  <path class="arrow" d="M166 308V343"/>
+  <path class="arrow" d="M474 308V343"/>
+  <rect x="24" y="347" width="284" height="135" rx="12" fill="#d6f3eb" stroke="#4a9e8a"/>
+  <rect x="332" y="347" width="284" height="135" rx="12" fill="#ffe8d9" stroke="#de8f6c"/>
+  <text x="166" y="384" class="code">errors.Is → true</text>
+  <text x="166" y="420">Cause is reachable</text>
+  <text x="166" y="454" class="code">user_id = 42</text>
+  <text x="474" y="384" class="code">errors.Is → false</text>
+  <text x="474" y="420">Only text survives</text>
+  <text x="474" y="454">No user_id field</text>
+  <text x="320" y="524">Both errors print the same message.</text>
+</svg>

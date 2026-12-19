@@ -35,7 +35,7 @@
   <text x="524" y="258" class="code">LogValue()</text>
   <text x="524" y="292" class="small">Nested group</text>
   <text x="524" y="315" class="small">for slog</text>
-  <text x="34" y="384" class="label" style="text-anchor:start">WHEN THE OUTER TYPE IS UNKNOWN</text>
+  <text x="34" y="384" class="label" style="text-anchor:start">RENDERING AN ERROR CHAIN</text>
   <rect x="24" y="409" width="254" height="114" rx="12" fill="#ffffff" stroke="#94a9bb"/>
   <text x="151" y="442" class="code">Value(err)</text>
   <text x="151" y="474" class="small">Render the chain</text>

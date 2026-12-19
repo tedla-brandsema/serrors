@@ -1,64 +1,120 @@
-# serrors reference
+# API reference
 
-[Go API for v0.2.0](https://pkg.go.dev/github.com/tedla-brandsema/serrors@v0.2.0)
-· [Source](../serrors.go) · [Overview](index.md)
+Use `Wrap` to add context to an error, `Value` to render a chain for
+structured logging and `Attrs` to read its fields without writing a log.
+
+## Choose a call
+
+The [Quickstart](learn.md#add-serrors-to-your-program) uses
+`github.com/tedla-brandsema/serrors` v0.2.0 with Go 1.21 or newer.
+The package depends only on the standard library. See the [Go API](https://pkg.go.dev/github.com/tedla-brandsema/serrors@v0.2.0)
+for full declarations and the [cookbook](cookbook.md) for complete programs.
+
+| What you have | What you need | Use |
+| --- | --- | --- |
+| An error and details known at this point | Return both to the caller | `serrors.Wrap(op, err, fields...)` |
+| A returned error | Match a known cause or find a type | `errors.Is` or `errors.As` |
+| A `*serrors.StructuredError` | Let the logger render it when needed | `slog.Any("error", err)` |
+| An error that another package may have wrapped | Preserve structured fields in a log | `slog.Any("error", serrors.Value(err))` |
+| An error to pass to another system | Get an ordered slice of typed fields | `serrors.Attrs(err)` |
+| Independent failures | Keep them individually matchable | `errors.Join(errs...)` |
 
 ## Construct and inspect
 
-| API | Contract |
-| --- | --- |
-| `Wrap(op string, err error, fields ...slog.Attr) *StructuredError` | Always returns a new layer. Check for failure before wrapping. |
-| `(*StructuredError).Error()` | Returns `op: cause` or just the operation when the cause is nil. |
-| `(*StructuredError).Unwrap()` | Returns the single cause unchanged. |
-| `(*StructuredError).LogValue()` | Returns a group containing caller fields, `op` and an optional `cause`. |
-| `Value(err error) slog.Value` | Renders from the supplied outermost error, including ordinary wrappers. |
-| `Attrs(err error) []slog.Attr` | Returns leaves of the rendered group in traversal order with dotted keys. |
+`Wrap(op string, err error, fields ...slog.Attr) *StructuredError`
+always returns a new layer. Check `err != nil` before wrapping a
+failure. `Wrap("read", nil)` creates an error that prints `read` and
+has no cause. If you need a new cause, use `errors.New` and keep that
+value so callers can match it.
 
-`Wrap("read", nil)` creates a non-nil error. If you need a new, matchable
-failure, define a sentinel with `errors.New` and wrap it. Use `errors.Is`
-for identity and `errors.As` for the first matching type. Both search
-joined branches. `errors.Unwrap` stops at a join.
+The result exposes `Op string`, `Err error` and `Fields []slog.Attr`.
+`Fields` contains the supplied attributes for this layer only. Passing
+a slice with `fields...` shares its backing array. Treat the error and
+any data referenced by the fields as immutable once shared.
+
+| Method on `*StructuredError` | Result |
+| --- | --- |
+| `Error() string` | Return `op: cause` or the operation alone if the cause is nil. The layer's attributes are omitted. |
+| `Unwrap() error` | Original cause, which can itself be a join. |
+| `LogValue() slog.Value` | Group of local attributes followed by `op` and, if present, `cause`. |
+
+Use `errors.Is(err, target)` to match a known error. For a structured
+layer, declare `var layer *serrors.StructuredError` and call
+`errors.As(err, &layer)`. Read `layer.Op` only if it returns true.
+This finds the **first** matching layer, which may be the outer operation.
+
+Both functions search joined branches. `errors.Unwrap` follows only a
+single-cause wrapper and stops at a join. See [independent failures](cookbook.md#report-independent-failures).
 
 ## Output shapes
 
-| Input | Value | Attrs |
-| --- | --- | --- |
-| nil | Empty group, omitted by slog | nil |
-| Plain error or entirely plain chain | String | nil |
-| Structured error | Group | Local fields, `op` and any `cause` leaves |
-| Ordinary wrapper over a structured layer | Group with `via` if the wrapper added text | `via` followed by the group's leaves |
-| Joined causes under a structured error | Group under `cause` with numbered children | Paths such as `cause.0.field` and `cause.1.field` |
-| Foreign log valuer | Its own `LogValue` result | A top-level non-group yields nil |
+`Value(err error) slog.Value` starts at the outermost error.
+`Attrs(err error) []slog.Attr` calls `Value` and walks the resulting
+group in order. Each nested group adds a path segment. A leaf retains
+its slog value, including its type. Neither call writes a log.
 
-Several ordinary wrappers contribute to one `via` string, outermost first.
-A wrapper around a foreign scalar log value puts the scalar under `cause`
-if it contributes `via`. See the [rendering order](architecture.md#rendering-mixed-chains).
+| Input | `Value` | `Attrs` |
+| --- | --- | --- |
+| nil | Empty group, omitted by the standard slog handlers | nil |
+| Plain error or entirely plain chain | String containing the full message | nil |
+| Structured error | Group with its local fields, operation and optional cause | Fields followed by `op` and any `cause` leaves |
+| Ordinary wrapper over a structured layer | Group with `via` if the wrapper added text | `via` followed by the group's leaves |
+| Join at the top level | Group with one entry per branch | Paths such as `0.op` and `1.op` for structured children |
+| Join wrapped with `Wrap` | Branches nested inside `cause` | Paths such as `cause.0.field` and `cause.1.field` |
+| Another type implementing `slog.LogValuer` | Its own `LogValue` result | nil for a top-level value that isn't a group |
+
+The outer key you pass to `slog.Any` belongs to the log record. For
+example, `error.cause.user_id` in the record becomes `cause.user_id`
+in `Attrs(err)`. The [profile example](cookbook.md#limit-a-public-response)
+shows both outputs.
+
+Several ordinary wrappers contribute to one `via` string, outermost
+first. If a wrapper adds text around a scalar from another log valuer,
+the result groups `via` and `cause`. See the [rendering order](architecture.md#rendering-mixed-chains).
 
 ## Key collisions
 
 `Operation.String()`, `Cause.String()` and `Via.String()` return `op`,
 `cause` and `via`. These `ErrAttr` constants name the reserved keys.
-At each structured layer, the last caller value for a repeated key occupies
-its first position. A reserved caller key acquires the prefix `field_`.
-If that name is taken, the suffix starts at 2 and increases until free.
+An out-of-range value such as `ErrAttr(3)` formats as `unknown ErrAttr(3)`.
 
-The [collision test](boundary_test.go) assigns `op=old`, `field_op=taken`,
-`op=new` and `cause.op=caller`. The operation itself is `load` and its
-child is `read`. The caller's `op` becomes `field_op2=new`. Both
-`cause.op=caller` and `cause.op=read` survive flattening. Dots are
-literal in field names and also delimit paths. Converting the slice to
-a map can discard one of those values.
+When rendering each structured layer, serrors keeps the last value of
+a repeated key in its first position. It then prefixes a reserved
+caller key with `field_`. If that name is taken it tries suffixes
+starting at 2. The original `Fields` slice stays unchanged.
+
+In the [collision test](boundary_test.go), the outer operation is
+`load` and its child operation is `read`.
+
+| Caller input in order | Flattened result | Reason |
+| --- | --- | --- |
+| `op=old`, `field_op=taken`, `op=new` | `field_op2=new`, `field_op=taken` | The final `op` wins and `field_op` is occupied. |
+| A further field `cause.op=caller` | Both `cause.op=caller` and `cause.op=read` | A dot can be part of a field name or a path separator. |
+
+Flattened keys can repeat. Converting the slice to a map can lose
+a value. A group returned by a different log valuer can also supply
+its own duplicate keys.
 
 ## Evaluation time
 
-Passing a structured error directly as `slog.Any("error", err)` lets slog
-defer resolution for disabled records. Calling `serrors.Value(err)` as an
-argument evaluates it before the logger sees the record. Use
-`logger.Enabled(ctx, level)` first when this matters. Use `Value` when
-an ordinary wrapper could otherwise hide structured fields.
+For a directly held `*StructuredError`, `slog.Any("error", err)`
+lets the standard handler defer rendering. A disabled log call avoids
+that work. An ordinary outer wrapper can hide the structured fields
+if you pass it directly.
+
+`serrors.Value(err)` runs as part of evaluating the call arguments,
+even when the level is disabled. Guard expensive rendering with
+`logger.Enabled(ctx, level)` before building the value. The
+[evaluation test](boundary_test.go) checks the difference.
+
+`Attrs` resolves values without running a handler's `ReplaceAttr`
+callback. If a field must be removed from a span or a response, apply
+that policy before sending the fields to that destination.
 
 ## Limits
 
-Keep chains acyclic. A very deep chain can produce `serrors: chain truncated`.
-Opaque cycles can exhaust the stack, and foreign log valuers can emit duplicate
-keys. See [KNOWN.md](../KNOWN.md) for the precise boundaries.
+Keep error chains acyclic. Deep chains can produce
+`serrors: chain truncated`. A wrapper whose `Error` method recurses
+through a cycle can exhaust the stack before traversal resumes.
+See [known limitations](../KNOWN.md) for how the depth budget applies
+to different calls.
