@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tedla-brandsema/serrors"
 )
 
 func TestRun(t *testing.T) {
@@ -44,13 +48,9 @@ func TestResponseCarriesOnlyOperations(t *testing.T) {
 	if err := json.Unmarshal([]byte(encoded), &body); err != nil {
 		t.Fatalf("unmarshal %s: %v", encoded, err)
 	}
-	if len(body.Details) == 0 {
-		t.Fatal("no details at all; the assertion proves nothing")
-	}
-	for key := range body.Details {
-		if lastSegment(key) != "op" {
-			t.Errorf("key %q reached the client, want operations only", key)
-		}
+	want := map[string]string{"op": "getUserProfile", "cause.op": "findUser"}
+	if !reflect.DeepEqual(body.Details, want) {
+		t.Fatalf("public details: got %v, want %v", body.Details, want)
 	}
 
 	// The span is internal and gets everything, which is the contrast the
@@ -58,5 +58,17 @@ func TestResponseCarriesOnlyOperations(t *testing.T) {
 	// longer a point being made.
 	if !strings.Contains(out, "cause.user_id=42") {
 		t.Error("the span no longer carries the user_id")
+	}
+}
+
+func TestResponseRejectsLookalikeFields(t *testing.T) {
+	err := serrors.Wrap("getUserProfile", getUserProfile(42),
+		slog.Group("internal", slog.String("op", "private")),
+		slog.String("private.op", "private"),
+		slog.String("cause.op", "unapproved"))
+	got := publicDetails(serrors.Attrs(err))
+	// The immediate cause is another getUserProfile, not the approved findUser.
+	if !reflect.DeepEqual(got, map[string]string{"op": "getUserProfile"}) {
+		t.Fatalf("unexpected public details: %v", got)
 	}
 }

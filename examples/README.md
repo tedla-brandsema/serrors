@@ -1,8 +1,9 @@
 # Examples
 
-Five programs, each self-contained and runnable. The outputs pasted below are
-asserted by a test next to each `main.go`, so they cannot drift from what the
-code actually prints: `go test ./...` from the repository root covers all five.
+Five programs, each self-contained and runnable. Each program has an exact output
+test next to `main.go`. The [documentation tests](../docs/docs_test.go)
+also compare the blocks below with the programs. Run `go test ./...` from
+the repository root to check both.
 
 Each example duplicates its own handler setup rather than sharing a helper, so
 any one of these files can be lifted whole into another program.
@@ -75,14 +76,11 @@ go run ./examples/redaction
 
 ## attrs
 
-`Attrs` feeding consumers that are not log records. One call fills the record, a
-tracing span, and the JSON body returned to the client. The dotted paths are
-already the shape a span expects, and they are what lets the response select the
-operation trail by last path segment.
-
-The span is internal and gets everything. The response body is an allowlist,
-naming what may leave rather than what may not, so a field added anywhere in the
-stack does not reach the client by default.
+The [attrs program](attrs/main.go) renders one error for three consumers.
+The log uses `Value`. A tracing span receives the dotted paths from `Attrs`.
+The response allows only two known path and operation name pairs. A nested
+field called `internal.op` or an unexpected operation at `cause.op` stays
+out of the response. The [filter test](attrs/main_test.go) checks both cases.
 
 ```
 go run ./examples/attrs

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 554" role="img" aria-labelledby="title description">
+  <title id="title">One error, several consumers</title>
+  <desc id="description">Wrap stores the operation, attributes and cause. Error returns text, Unwrap exposes the cause, and LogValue produces a group. Value also handles ordinary wrappers. Attrs flattens the group independently of the logger.</desc>
+  <style>
+    text { font: 18px sans-serif; fill:#183044; text-anchor:middle }
+    .label { font:bold 15px sans-serif; letter-spacing:1.4px; fill:#426073 }
+    .title { font:bold 27px sans-serif }
+    .code { font:bold 19px monospace }
+    .small { font:17px sans-serif }
+    .arrow { fill:none; stroke:#526d85; stroke-width:2.4; marker-end:url(#arrow) }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#526d85"/>
+    </marker>
+  </defs>
+  <rect width="640" height="554" rx="18" fill="#f3f6fa"/>
+  <text x="30" y="36" class="label" style="text-anchor:start">SERRORS  /  ARCHITECTURE</text>
+  <text x="30" y="74" class="title" style="text-anchor:start">One error, several consumers</text>
+  <rect x="30" y="99" width="580" height="82" rx="12" fill="#16344a" stroke="#16344a"/>
+  <text x="320" y="132" class="code" style="fill:#ffffff;">*StructuredError</text>
+  <text x="320" y="161" style="fill:#ffffff;">Operation  ·  fields  ·  cause</text>
+  <path class="arrow" d="M116 181V223"/>
+  <rect x="24" y="227" width="184" height="110" rx="12" fill="#dce8f9" stroke="#88a8da"/>
+  <text x="116" y="258" class="code">Error()</text>
+  <text x="116" y="292" class="small">Human-readable</text>
+  <text x="116" y="315" class="small">message</text>
+  <path class="arrow" d="M320 181V223"/>
+  <rect x="228" y="227" width="184" height="110" rx="12" fill="#dce8f9" stroke="#88a8da"/>
+  <text x="320" y="258" class="code">Unwrap()</text>
+  <text x="320" y="292" class="small">Original cause</text>
+  <text x="320" y="315" class="small">for Is and As</text>
+  <path class="arrow" d="M524 181V223"/>
+  <rect x="432" y="227" width="184" height="110" rx="12" fill="#dce8f9" stroke="#88a8da"/>
+  <text x="524" y="258" class="code">LogValue()</text>
+  <text x="524" y="292" class="small">Nested group</text>
+  <text x="524" y="315" class="small">for slog</text>
+  <text x="34" y="384" class="label" style="text-anchor:start">WHEN THE OUTER TYPE IS UNKNOWN</text>
+  <rect x="24" y="409" width="254" height="114" rx="12" fill="#ffffff" stroke="#94a9bb"/>
+  <text x="151" y="442" class="code">Value(err)</text>
+  <text x="151" y="474" class="small">Render the chain</text>
+  <text x="151" y="498" class="small">as a slog value</text>
+  <path class="arrow" d="M278 464H358"/>
+  <rect x="362" y="409" width="254" height="114" rx="12" fill="#d6f3eb" stroke="#4a9e8a"/>
+  <text x="489" y="442" class="code">Attrs(err)</text>
+  <text x="489" y="474" class="small">Flatten group leaves</text>
+  <text x="489" y="498" class="small">into dotted paths</text>
+</svg>

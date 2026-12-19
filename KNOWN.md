@@ -8,13 +8,14 @@ There is no v1 yet, so any of these is still open to being settled differently.
 
 ## Cycles through opaque wrappers still hang
 
-`Error()` recurses without bound on a cyclic chain, and `contribution` has to
-call `Error()` on both a wrapper and its child to work out what the wrapper
-added. A cycle made purely of opaque wrappers therefore still runs until the
-stack is exhausted, inside `Error()` rather than inside the traversal.
+Keep the error graph acyclic. When only structured layers refer back to
+one another, `LogValue` and `Attrs` can truncate their traversal. Calling
+`Error()` directly on that same cycle can still exhaust the stack.
 
-Cycles through `StructuredError` terminate: `LogValue` and `Attrs` are both
-depth bounded, and neither calls `Error()` on a chain it has not proved finite.
+An opaque wrapper changes the situation. To extract `via`, `contribution`
+calls `Error()` on the wrapper and its child. If either call recurses
+through a cycle, the traversal budget cannot stop it. A mixed chain can
+therefore also exhaust the stack during rendering.
 
 ## maxChainDepth is not the depth it bounds
 
@@ -32,9 +33,9 @@ single-layer window where the record is complete and `Attrs` is truncated. The
 exact boundary depends on the shape of the chain, so treat those as the scale
 rather than as a contract.
 
-Nobody builds a 50-layer chain, so none of this is reachable in practice, and
-making the paths charge identically is more churn than the problem is worth.
-The truncation string quotes no figure, for this reason.
+The marker `serrors: chain truncated` deliberately quotes no fixed depth.
+`Attrs(err)` starts with `Value(err)`, so they share the same starting
+budget. The difference above is with a direct `LogValue()` call.
 
 ## A foreign LogValuer can produce a duplicate key
 
@@ -48,23 +49,16 @@ value whose group holds `via`:
 
 `Attrs` reports the same duplication rather than resolving it, returning two
 attributes with the identical key `cause.via`. The collision policy applies to
-attributes a caller passes to `Wrap`, and a foreign LogValuer's group
-is neither, so nothing reaches it. Such a value can emit duplicate keys among
-its own attributes anyway.
+the immediate fields of each structured layer. A foreign group is supplied
+by another implementation, which can also emit its own duplicate keys.
 
 ## StructuredError cannot carry multiple causes
 
-`StructuredError` implements `Unwrap() error` and deliberately not
-`Unwrap() []error`. The two cannot coexist on one type: `errors.Is` and
-`errors.As` reach the wrapped errors through a type switch whose singular case
-comes first (`errors/wrap.go`, the `is` and `As` helpers), and a Go type switch
-takes the first matching case, so a type carrying both methods has its plural
-method ignored entirely.
-
-Carrying several causes on the type itself would therefore mean giving up the
-singular `Unwrap`, not adding to it. Multiple causes are handled by wrapping an
-`errors.Join`, which keeps the two shapes on separate types, and any future
-decision to do otherwise has to start from that trade.
+`StructuredError.Unwrap() error` returns one cause. Go does not allow
+two methods named `Unwrap` with different return types on the same type.
+For multiple failures, pass an `errors.Join` result to `Wrap`. The outer
+layer has one cause and the join provides `Unwrap() []error`. Standard
+`errors.Is` and `errors.As` search those branches.
 
 ## ErrAttr is exported and reaches nothing
 
@@ -80,8 +74,11 @@ query := serrors.Operation.String() + ":getUserProfile"
 Whether that earns three exported constants and an exported type, or whether
 the keys should simply be documented strings, is open.
 
-## The collision policy can be walked around
+## Flattened paths can coincide
 
-`StructuredError`'s fields are exported and mutable. A caller who assigns
-`Fields` directly after construction, rather than passing attributes to `Wrap`,
-gets whatever they assigned, reserved keys included.
+Reserved names are handled when rendering each structured layer, including
+fields assigned after construction. That check covers only the layer's
+immediate keys. An attribute named `cause.op` and a nested operation can
+both render as `cause.op` in `Attrs`. A group can also contain an `op` leaf.
+A suffix match cannot identify a trusted operation. See the
+[response example](examples/attrs/main.go) and [boundary tests](docs/boundary_test.go).

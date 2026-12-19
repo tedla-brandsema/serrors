@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 596" role="img" aria-labelledby="title description">
+  <title id="title">What leaves the service?</title>
+  <desc id="description">The log records user_id inside cause. The span stores cause.user_id. The public response exposes only approved op and cause.op names and a fixed message.</desc>
+  <style>
+    text { font: 18px sans-serif; fill:#183044; text-anchor:middle }
+    .label { font:bold 15px sans-serif; letter-spacing:1.4px; fill:#426073 }
+    .title { font:bold 27px sans-serif }
+    .code { font:bold 19px monospace }
+    .small { font:17px sans-serif }
+    .arrow { fill:none; stroke:#526d85; stroke-width:2.4; marker-end:url(#arrow) }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#526d85"/>
+    </marker>
+  </defs>
+  <rect width="640" height="596" rx="18" fill="#f3f6fa"/>
+  <text x="30" y="36" class="label" style="text-anchor:start">SERRORS  /  APPLICATION</text>
+  <text x="30" y="74" class="title" style="text-anchor:start">What leaves the service?</text>
+  <rect x="24" y="98" width="592" height="73" rx="12" fill="#16344a" stroke="#16344a"/>
+  <text x="320" y="129" class="code" style="fill:#ffffff;">getUserProfile → findUser</text>
+  <text x="320" y="154" class="small" style="fill:#ffffff;">user_id = 42  ·  sql.ErrNoRows</text>
+  <path class="arrow" d="M167 171V212"/>
+  <rect x="24" y="216" width="286" height="137" rx="12" fill="#dce8f9" stroke="#88a8da"/>
+  <text x="167" y="247" class="code">Value(err)</text>
+  <text x="167" y="280">Internal log</text>
+  <text x="167" y="308" class="small">Nested cause group</text>
+  <text x="167" y="334" class="small">user_id = 42</text>
+  <path class="arrow" d="M473 171V212"/>
+  <rect x="330" y="216" width="286" height="137" rx="12" fill="#dce8f9" stroke="#88a8da"/>
+  <text x="473" y="247" class="code">Attrs(err)</text>
+  <text x="473" y="280">Internal span</text>
+  <text x="473" y="308" class="small">Dotted attribute paths</text>
+  <text x="473" y="334" class="small">cause.user_id = 42</text>
+  <path class="arrow" d="M473 353V433"/>
+  <text x="232" y="393" class="small">Allow only approved paths and values</text>
+  <rect x="24" y="437" width="592" height="135" rx="12" fill="#d6f3eb" stroke="#4a9e8a"/>
+  <text x="320" y="467" class="label">PUBLIC RESPONSE</text>
+  <text x="320" y="499">could not load profile</text>
+  <text x="320" y="531" class="code">op = getUserProfile</text>
+  <text x="320" y="556" class="code">cause.op = findUser</text>
+</svg>

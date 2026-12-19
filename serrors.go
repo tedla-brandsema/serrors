@@ -144,9 +144,9 @@ func (e *StructuredError) fields() []slog.Attr {
 // ("field_op2", "field_op3", ...). Two caller attributes with the same key do
 // not both appear: the last value wins, at the position of the first.
 //
-// The traversal is bounded, so a cyclic chain terminates with the structure
-// gathered so far rather than running until the stack is exhausted. The layers
-// left unread are reported in place of the cause.
+// Traversal truncates deep structured chains. An opaque wrapper can still
+// recurse inside its own Error method before traversal regains control.
+// See KNOWN.md for the limits of cycle handling.
 func (e *StructuredError) LogValue() slog.Value {
 	return e.logValue(maxChainDepth)
 }
@@ -290,9 +290,9 @@ func Value(err error) slog.Value {
 // a path. Nothing here prevents that; keys are the caller's to choose.
 //
 // The traversal is the record's, so it inherits the record's bound rather than
-// applying one of its own, and a cyclic chain returns what the record carried
-// rather than growing the slice forever. It gives out one layer sooner than the
-// record on the deepest chains; see KNOWN.md.
+// applying one of its own. Value can truncate a deep chain earlier than
+// a direct call to LogValue. Opaque wrappers can still recurse inside
+// Error. See KNOWN.md.
 func Attrs(err error) []slog.Attr {
 	v := Value(err)
 	if v.Kind() != slog.KindGroup {

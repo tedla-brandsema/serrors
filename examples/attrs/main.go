@@ -1,14 +1,6 @@
-// Command attrs shows the accumulated context going somewhere that is not a
-// log record.
-//
-// serrors.Attrs returns the log record's error group flattened, with keys
-// joined along the path by ".". Three consumers here are fed from one call: the
-// log record, a tracing span, and the JSON body sent back to the client. None
-// of them reconstructs anything, because the context never stopped being data.
-//
-// The dotted paths are already the shape a span wants. Span attributes are a
-// flat set of typed key/value pairs, and every tracing convention resolves
-// nesting the same way, with a separator in the key.
+// Command attrs sends one error to a log, an internal span and a client.
+// The span receives the flattened attributes. The response exposes only
+// operation names explicitly approved for this endpoint.
 package main
 
 import (
@@ -18,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/tedla-brandsema/serrors"
 )
@@ -45,13 +36,17 @@ func getUserProfile(id int) error {
 	return serrors.Wrap("getUserProfile", inner, slog.String("component", "user-service"))
 }
 
-// lastSegment returns the final element of a dotted path, so an "op" at any
-// depth can be told from a caller field that merely ends in those letters.
-func lastSegment(key string) string {
-	if i := strings.LastIndex(key, "."); i >= 0 {
-		return key[i+1:]
+// A dotted path alone cannot prove where a field came from. Only publish
+// known path/value pairs, even if a caller field mimics an operation.
+func publicDetails(attrs []slog.Attr) map[string]string {
+	allowed := map[string]string{"op": "getUserProfile", "cause.op": "findUser"}
+	details := make(map[string]string)
+	for _, a := range attrs {
+		if name, ok := allowed[a.Key]; ok && a.Value.Equal(slog.StringValue(name)) {
+			details[a.Key] = name
+		}
 	}
-	return key
+	return details
 }
 
 func run(w io.Writer) {
@@ -66,7 +61,7 @@ func run(w io.Writer) {
 
 	err := getUserProfile(42)
 
-	// One call, three consumers.
+	// The log and the span render the same error independently.
 	attrs := serrors.Attrs(err)
 
 	logger.Error("request failed", slog.Any("error", serrors.Value(err)))
@@ -78,22 +73,9 @@ func run(w io.Writer) {
 		fmt.Fprintf(w, "  %s=%v\n", a.Key, a.Value)
 	}
 
-	// The client is told which operations were involved, and nothing else.
-	//
-	// This is an allowlist, and outbound to a client it has to be. A blocklist
-	// that dropped the keys we happen not to want today would ship every field
-	// added anywhere in the stack tomorrow, to whoever is on the other end of
-	// this response. Naming what may leave is the only version of this that
-	// stays correct as the program grows.
 	body := errorResponse{
 		Message: "could not load profile",
-		Details: map[string]string{},
-	}
-	for _, a := range attrs {
-		if lastSegment(a.Key) != serrors.Operation.String() {
-			continue
-		}
-		body.Details[a.Key] = a.Value.String()
+		Details: publicDetails(attrs),
 	}
 	// Not named err: that is the error this example is inspecting, and
 	// shadowing it here would be an easy habit to copy out of this file.

@@ -37,8 +37,9 @@
 //
 //	{"level":"ERROR","msg":"request failed","error":{"component":"user-service","op":"getUserProfile","cause":{"user_id":42,"op":"readUserFromDB","cause":"sql: no rows in result set"}}}
 //
-// Building the context costs nothing when the record is dropped: slog resolves
-// a LogValuer only for records the handler accepts.
+// Passing a *StructuredError directly lets slog defer LogValue until a record
+// is enabled. An explicit call to Value runs before the logger checks the
+// level. Guard it with Logger.Enabled when that work matters.
 //
 // A chain rarely consists of one kind of error. Layers wrapped with fmt.Errorf
 // and %w keep their structure: the package descends through wrappers it does
@@ -62,7 +63,8 @@
 // other than a log record.
 //
 // StructuredError wraps in the usual way, so [errors.Is], [errors.As] and
-// [errors.Unwrap] work as expected, including through [errors.Join]. The type
+// [errors.Unwrap] work as expected. Is and As search joined branches. Unwrap
+// follows a single cause and stops at a join. The type
 // is built from interfaces the standard library already defines, and adds none
 // of its own.
 package serrors
